@@ -316,16 +316,19 @@ pub(crate) fn delete_rows(conn: &Connection, id: &str, name: &str) -> rusqlite::
          SELECT id, ?2 FROM tasks WHERE group_id = ?1 AND (container_up = 1 OR state = 'running')",
         params![id, now],
     )?;
-    // Open bro cards expire like any card past `expiresAt`, so the owner's DM
-    // reminder shows 「已过期」. Cards shown as reminders are kept for the DM.
+    // Open bro cards expire as `superseded` (#226): nothing waits on them
+    // once the group is gone, so the owner's DM reminder shows 「已过期」.
+    // Cards shown as reminders are kept for the DM.
     conn.execute(
-        "UPDATE approvals SET decision = 'denied', answered_at = ?2, reason = ?3, reason_code = ?4
+        "UPDATE approvals SET decision = 'denied', answered_at = ?2, reason = ?3, reason_code = ?4,
+                              expire_cause = ?5
          WHERE group_id = ?1 AND decision IS NULL",
         params![
             id,
             now,
             APPROVAL_EXPIRED_REASON,
-            robroz_contract::ApprovalReasonCode::Expired.as_str()
+            robroz_contract::ApprovalReasonCode::Expired.as_str(),
+            crate::review::expiry::cause_text(robroz_contract::ApprovalExpireCause::Superseded)
         ],
     )?;
     conn.execute(

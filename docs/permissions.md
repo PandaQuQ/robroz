@@ -41,7 +41,7 @@ The takeover marker `takeover`:
 
 ## Approval cards
 
-Approvals are checked against your Allow rules (「放行规则」) first, including cards a bro issues itself. If a rule allows the action, no card is shown; the action goes ahead (a task card is settled as approved, so the task returns to `queued`), and `GET /api/approvals/{id}` can still read it (`decision` is `"approved"`; approve or deny later returns 403 with `reason` `decided`). If the card is blocked or there are no rules, it is shown with `expiresAt` set. A card that expires is denied with `reason` Approval expired (「审批已过期」); a task it was gating ends as `done` with that same `failure`. Confirm cards and a takeover do not expire.
+Approvals are checked against your Allow rules (「放行规则」) first, including cards a bro issues itself. If a rule allows the action, no card is shown; the action goes ahead (a task card is settled as approved, so the task returns to `queued`), and `GET /api/approvals/{id}` can still read it (`decision` is `"approved"`; approve or deny later returns 403 with `reason` `decided`). If the card is blocked or there are no rules, it is shown with `expiresAt` set. A card that expires is denied with `reason` Approval expired (「审批已过期」); a task it was gating ends as `done` with that same `failure`. A task card whose task already ended, or that a newer card for the same task and the same action replaced, also expires (`expireCause` `superseded`), and the task is left as it is. Every card carries `status` (`pending` / `approved` / `denied` / `expired`); new clients draw an expired card grey by `status`, older clients still see it as denied. Confirm cards and a takeover do not expire.
 
 ### Who may answer, and where the card goes (v0.2)
 

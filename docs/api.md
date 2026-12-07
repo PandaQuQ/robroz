@@ -656,7 +656,7 @@ The only detail that can be in a human language is the person's own text (a deni
 | The model call failed | 「模型没回：<原因>」 (No reply from the model: {reason}) | Yes; the delivery has the same `failure` | `host/src/pump.rs:write_reply`, `host/src/tools.rs` |
 | A task approval card was denied | 「你拒绝了：<first ordinary line of the prompt, at most 60 characters>」 (You denied: …) | No | `host/src/approvals.rs:settle_task` |
 | An MCP tool approval card was denied | 「你拒绝了：{server}.{tool}」 (You denied: {server}.{tool}) | Yes; `summary` is 「未执行」 (Didn't run); the delivery has the same `failure` | `host/src/mcp_tools.rs:finish_denied` |
-| A task or MCP tool approval card expired | 「审批已过期」 (`APPROVAL_EXPIRED_REASON`, Approval expired) | No for a task card; yes for an MCP card, with `summary` 「未执行」 | `host/src/review/mod.rs:expire_due` |
+| A task or MCP tool approval card expired | 「审批已过期」 (`APPROVAL_EXPIRED_REASON`, Approval expired) | No for a task card; yes for an MCP card, with `summary` 「未执行」 | `host/src/review/expiry.rs:expire_due` |
 | Over the outbound limit | 「出网超额：已用 N 次，上限 M」 (assembled in `robroz-policy`; not mapped yet) | No | `crates/robroz-policy/src/lib.rs` (`OverQuota::failure`) |
 | Outbound used a method other than GET | 「出网只允许 GET：用了 <method>」 (not mapped yet) | No | same |
 | More than 8 rounds of tool calls | 「工具调用超过 8 轮」 (Stopped after 8 rounds of tool calls) | Yes; the delivery has the same `failure`, and the result file has the same sentence | `host/src/tools.rs:ROUND_LIMIT_FAILURE` |
@@ -1475,7 +1475,9 @@ Optional fields on the `approval` event:
 
 An expired card keeps what it has today: `decision: "denied"`, `reason` `APPROVAL_EXPIRED_REASON`, `reasonCode` `expired`, and a later `approve` / `deny` is 403 `approval_forbidden` with `reason` `expired`. That is why a client that does not know `status` still shows an expired card, **as “denied”**: an old client cannot tell an expired card from a denial. The release notes must say so. A new client must display the card by `status` (grey, `--muted`), never by `decision`. A card a routine or an open group conversation still waits on is not closed as `superseded`; confirm cards and takeovers still do not expire. The `approval_reminder` line already has `state: "expired"`. Clients draw `expired` grey (`--muted`), apart from running, done and stuck.
 
-`timeout`: today the card expires `ROBROZ_APPROVAL_TTL_SECS` after it was issued, default 24 hours (see [Auto-review and expiry](#auto-review-and-expiry)). v0.3 keeps that variable and that default; it is a proposed default, and the implementation PR for #226 states it again. `superseded` does not use it.
+`timeout`: today the card expires `ROBROZ_APPROVAL_TTL_SECS` after it was issued, default 24 hours (see [Auto-review and expiry](#auto-review-and-expiry)). v0.3 keeps that variable and that default. `superseded` does not use it.
+
+The host writes these fields since the #226 implementation (`host/src/review/expiry.rs`): `status` on every approval card, and `expiredAt` (the card's `answeredAt`) with `expireCause` on every expired one. The expiry sweep runs on the review tick; an answer that arrives before the sweep expires the card on the spot and gets the same 403. A task card is `superseded` when the task it gated is `done` or gone, or when a newer approval card for the same task and the same `action` was issued; a newer card for the same task with a different `action` does not supersede it, so the older card stays pending and expires by `timeout` at its `expiresAt` if nobody answers it. The task itself is not changed. A card that a blocked task still waits on is not closed as `superseded`. Open cards of a deleted group expire as `superseded`. A card with no task (a bro's own card, an Allow-rule confirm card) only expires by `timeout`. Cards that expired before this version read as `timeout`.
 
 ### Queued messages (#227)
 

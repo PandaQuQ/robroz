@@ -11,9 +11,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use robroz_contract::{
-    clean_answered_by, Answer, ApprovalAction, ApprovalDecision, ApprovalForbidden,
-    ApprovalForbiddenReason, ApprovalReasonCode, CreateApproval, Event, ReminderState,
-    APPROVAL_EXPIRED_REASON, APPROVAL_FORBIDDEN, APPROVAL_SUMMARY_MAX,
+    clean_answered_by, Answer, ApprovalAction, ApprovalDecision, ApprovalExpireCause,
+    ApprovalForbidden, ApprovalForbiddenReason, ApprovalReasonCode, CreateApproval, Event,
+    ReminderState, APPROVAL_EXPIRED_REASON, APPROVAL_FORBIDDEN, APPROVAL_SUMMARY_MAX,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -40,10 +40,10 @@ pub(crate) const SCHEMA: &str = "
 /// Settings-page rule cards have no bro: `botId` / `botName` are the
 /// contract's `SETTINGS_APPROVAL_BOT_ID` / `SETTINGS_APPROVAL_BOT_NAME`.
 /// Columns 15 and 16 are the bro's owner (v0.2): `NULL` on settings cards.
-/// Column 17 is the `reason` code (#180).
+/// Column 17 is the `reason` code (#180). Column 18 is the expiry cause (#226).
 const SELECT: &str = "SELECT a.id, a.bot_id, COALESCE(b.name, CASE WHEN a.bot_id = 'settings' THEN '设置' END), a.action, a.summary, a.path, a.decision, a.created_at, a.answered_at, a.answered_by,
             a.task_id, a.mcp_server, a.mcp_tool, a.reason, a.expires_at, u.id, u.name,
-            a.reason_code
+            a.reason_code, a.expire_cause
      FROM approvals a LEFT JOIN bots b ON b.id = a.bot_id
      LEFT JOIN users u ON b.id IS NOT NULL AND u.id = COALESCE(b.owner_user_id, 'local-admin')
      WHERE (b.id IS NOT NULL OR a.bot_id = 'settings')";
@@ -107,6 +107,19 @@ fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let action = parse_action(row.get(3)?)?;
     let decision: Option<String> = row.get(6)?;
     let decision = decision.map(parse_decision).transpose()?;
+    let reason: Option<String> = row.get(13)?;
+    let answered_at: Option<String> = row.get(8)?;
+    let reason_code = row
+        .get::<_, Option<String>>(17)?
+        .as_deref()
+        .and_then(ApprovalReasonCode::parse);
+    let (status, expired_at, expire_cause) = crate::review::expiry::card_status(
+        decision,
+        reason.as_deref(),
+        reason_code,
+        answered_at.as_deref(),
+        row.get::<_, Option<String>>(18)?.as_deref(),
+    );
     Ok(Event::Approval {
         id: row.get(0)?,
         bot_id: row.get(1)?,
@@ -116,23 +129,20 @@ fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         path: row.get(5)?,
         decision,
         created_at: row.get(7)?,
-        answered_at: row.get(8)?,
+        answered_at,
         answered_by: row.get(9)?,
         task_id: row.get(10)?,
         mcp_server: row.get(11)?,
         mcp_tool: row.get(12)?,
-        reason: row.get(13)?,
+        reason,
         expires_at: row.get(14)?,
         owner_user_id: row.get(15)?,
         owner_name: row.get(16)?,
-        reason_code: row
-            .get::<_, Option<String>>(17)?
-            .as_deref()
-            .and_then(ApprovalReasonCode::parse),
-        // v0.3 contract fields (#226); the host does not write them yet.
-        status: None,
-        expired_at: None,
-        expire_cause: None,
+        reason_code,
+        // v0.3 (#226): written on every approval card.
+        status: Some(status),
+        expired_at,
+        expire_cause,
     })
 }
 
@@ -639,6 +649,8 @@ pub(crate) struct Settlement<'a> {
     pub reason: Option<&'a str>,
     /// Written to the card's `reasonCode` when set.
     pub reason_code: Option<ApprovalReasonCode>,
+    /// Written to the card's `expire_cause` when set (expiry only).
+    pub expire_cause: Option<ApprovalExpireCause>,
     /// The task's `failure` on deny. `None`: 「你拒绝了：…」.
     pub failure: Option<crate::failure::Failure>,
     /// Only settle a card in this review state (`pending` for auto-review).
@@ -655,6 +667,7 @@ impl Default for Settlement<'_> {
             by: None,
             reason: None,
             reason_code: None,
+            expire_cause: None,
             failure: None,
             from_review: None,
             to_review: None,
@@ -699,7 +712,8 @@ pub(crate) fn settle(
     let changed = tx.execute(
         "UPDATE approvals SET decision = ?1, answered_at = ?2, answered_by = ?4,
                               reason = COALESCE(?5, reason), review_state = COALESCE(?7, review_state),
-                              reason_code = COALESCE(?8, reason_code)
+                              reason_code = COALESCE(?8, reason_code),
+                              expire_cause = COALESCE(?9, expire_cause)
          WHERE id = ?3 AND decision IS NULL
            AND ((?6 IS NULL AND (review_state IS NULL OR review_state = 'blocked')) OR review_state = ?6)",
         params![
@@ -710,7 +724,8 @@ pub(crate) fn settle(
             how.reason,
             how.from_review,
             how.to_review,
-            how.reason_code.map(ApprovalReasonCode::as_str)
+            how.reason_code.map(ApprovalReasonCode::as_str),
+            how.expire_cause.map(crate::review::expiry::cause_text)
         ],
     )?;
     if changed == 0 {
@@ -907,19 +922,22 @@ fn decide(
                     &state.control_root,
                     id,
                     &card,
-                    &Settlement {
-                        decision: ApprovalDecision::Denied,
-                        reason: Some(APPROVAL_EXPIRED_REASON),
-                        reason_code: Some(ApprovalReasonCode::Expired),
-                        failure: Some(crate::failure::Failure::approval_expired()),
-                        ..Settlement::default()
-                    },
+                    &crate::review::expiry::timeout_settlement(),
                 )?;
                 return Ok(Err(forbidden(
                     ApprovalForbiddenReason::Expired,
                     owner_of(&card),
                 )));
             }
+        }
+        // Its task ended or moved on, but the sweep has not closed it yet:
+        // close it now as `superseded` and refuse the answer.
+        if crate::review::expiry::is_superseded(&conn, id)? {
+            crate::review::expiry::close_superseded(&conn, id, &now_rfc3339())?;
+            return Ok(Err(forbidden(
+                ApprovalForbiddenReason::Expired,
+                owner_of(&card),
+            )));
         }
         let settled = settle(
             &mut conn,

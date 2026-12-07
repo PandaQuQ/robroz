@@ -1127,3 +1127,304 @@ fn migrate_codes_old_reasons_once_from_their_exact_text() {
     assert_eq!(code("a6"), None);
     assert_eq!(code("a7"), None, "not reviewed, not a host text");
 }
+
+// ---- v0.3 expiry fields (#226) ----
+
+/// `(status, expiredAt, expireCause)` of a card as JSON.
+fn v03(card: &Value) -> (Value, Value, Value) {
+    (
+        card["status"].clone(),
+        card.get("expiredAt").cloned().unwrap_or(Value::Null),
+        card.get("expireCause").cloned().unwrap_or(Value::Null),
+    )
+}
+
+/// Rows in the change log for card `id`.
+fn logged(conn: &Connection, id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM group_changes WHERE card_id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_timed_out_card_stays_denied_and_says_expired_timeout() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (task_id, approval, _) = h.blocked_task(&dm, &bot);
+    let open = h.card(&approval).await;
+    assert_eq!(v03(&open), (json!("pending"), Value::Null, Value::Null));
+    assert!(open.get("expiredAt").is_none() && open.get("expireCause").is_none());
+
+    let before = logged(&h.db(), &approval);
+    assert_eq!(h.expire(Duration::hours(25)), vec![approval.clone()]);
+    assert!(logged(&h.db(), &approval) > before, "pushed again");
+
+    let card = h.card(&approval).await;
+    assert_eq!(card["decision"], "denied", "old clients still see a denial");
+    assert_eq!(card["reason"], APPROVAL_EXPIRED_REASON);
+    assert_eq!(card["reasonCode"], "expired");
+    assert_eq!(card["answeredBy"], Value::Null);
+    assert_eq!(
+        v03(&card),
+        (
+            json!("expired"),
+            card["answeredAt"].clone(),
+            json!("timeout")
+        )
+    );
+    assert!(card["expiredAt"].is_string());
+    // The group's events carry the same card.
+    let shown = h
+        .approvals(&dm)
+        .await
+        .into_iter()
+        .find(|c| c["id"] == approval.as_str())
+        .unwrap();
+    assert_eq!(v03(&shown), v03(&card));
+    // The task ends exactly like an expiry always did.
+    assert_eq!(
+        h.task(&task_id),
+        ("done".into(), Some(APPROVAL_EXPIRED_REASON.into()))
+    );
+    for verb in ["approve", "deny"] {
+        let (status, body) = h.answer(&approval, verb).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["reason"], "expired", "{body}");
+    }
+}
+
+#[tokio::test]
+async fn answered_and_not_yet_due_cards_are_untouched_by_the_sweep() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (_, waiting, _) = h.blocked_task(&dm, &bot);
+    let (_, denied, _) = h.blocked_task(&dm, &bot);
+    let (_, approved, _) = h.blocked_task(&dm, &bot);
+    assert_eq!(h.answer(&denied, "deny").await.0, StatusCode::OK);
+    assert_eq!(h.answer(&approved, "approve").await.0, StatusCode::OK);
+
+    assert!(h.expire(Duration::hours(23)).is_empty(), "not due yet");
+    let waiting = h.card(&waiting).await;
+    assert_eq!(waiting["decision"], Value::Null);
+    assert_eq!(v03(&waiting), (json!("pending"), Value::Null, Value::Null));
+    assert_eq!(
+        v03(&h.card(&denied).await),
+        (json!("denied"), Value::Null, Value::Null)
+    );
+    assert_eq!(
+        v03(&h.card(&approved).await),
+        (json!("approved"), Value::Null, Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn a_card_whose_task_already_ended_expires_as_superseded() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (task_id, approval, _) = h.blocked_task(&dm, &bot);
+    h.db()
+        .execute(
+            "UPDATE tasks SET state = 'done', failure = '别的原因' WHERE id = ?1",
+            [&task_id],
+        )
+        .unwrap();
+    assert_eq!(h.expire(Duration::zero()), vec![approval.clone()]);
+    let card = h.card(&approval).await;
+    assert_eq!(card["decision"], "denied");
+    assert_eq!(card["reason"], APPROVAL_EXPIRED_REASON);
+    assert_eq!(card["reasonCode"], "expired");
+    assert_eq!(
+        v03(&card),
+        (
+            json!("expired"),
+            card["answeredAt"].clone(),
+            json!("superseded")
+        )
+    );
+    assert_eq!(
+        h.task(&task_id),
+        ("done".into(), Some("别的原因".into())),
+        "the task is not touched"
+    );
+    let (status, body) = h.answer(&approval, "approve").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["reason"], "expired", "{body}");
+}
+
+#[tokio::test]
+async fn a_card_a_blocked_task_still_waits_on_is_not_superseded() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (task_id, approval, _) = h.blocked_task(&dm, &bot);
+    assert!(h.expire(Duration::zero()).is_empty());
+    assert_eq!(h.task(&task_id).0, "blocked");
+    assert_eq!(h.card(&approval).await["status"], "pending");
+}
+
+#[tokio::test]
+async fn a_newer_card_for_the_same_task_and_action_supersedes_the_older_one() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (task_id, older, _) = h.blocked_task(&dm, &bot);
+    let newer = {
+        let conn = h.db();
+        let now = crate::now_rfc3339();
+        conn.execute(
+            "UPDATE tasks SET intent_hash = 'h2' WHERE id = ?1",
+            [&task_id],
+        )
+        .unwrap();
+        crate::approvals::gate_task(
+            &conn,
+            &task_id,
+            "发周报给老板\nrobroz-action:external",
+            "h2",
+            &now,
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT id FROM approvals WHERE task_id = ?1 AND id <> ?2",
+            params![task_id, older],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(h.expire(Duration::zero()), vec![older.clone()]);
+    assert_eq!(h.card(&older).await["expireCause"], "superseded");
+    assert_eq!(h.card(&newer).await["status"], "pending");
+    assert_eq!(
+        h.task(&task_id).0,
+        "blocked",
+        "still waits on the newer card"
+    );
+    assert_eq!(h.answer(&newer, "deny").await.0, StatusCode::OK);
+    assert_eq!(h.task(&task_id).0, "done");
+}
+
+#[tokio::test]
+async fn a_superseded_card_is_403_expired_before_the_sweep() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (task_id, approval, _) = h.blocked_task(&dm, &bot);
+    h.db()
+        .execute("UPDATE tasks SET state = 'done' WHERE id = ?1", [&task_id])
+        .unwrap();
+    let (status, body) = h.answer(&approval, "approve").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["reason"], "expired");
+    let card = h.card(&approval).await;
+    assert_eq!(card["decision"], "denied", "not approved");
+    assert_eq!(card["expireCause"], "superseded");
+    assert!(h.expire(Duration::zero()).is_empty(), "closed once");
+}
+
+#[tokio::test]
+async fn a_card_past_its_expiry_before_the_sweep_says_timeout() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let group = h.group_with(&bot).await;
+    let id = h.bro_post(&group, &bot).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.db()
+        .execute(
+            "UPDATE approvals SET expires_at = ?2 WHERE id = ?1",
+            params![id, rfc3339(Utc::now() - Duration::minutes(1))],
+        )
+        .unwrap();
+    assert_eq!(h.answer(&id, "deny").await.0, StatusCode::FORBIDDEN);
+    let card = h.card(&id).await;
+    assert_eq!(
+        v03(&card),
+        (
+            json!("expired"),
+            card["answeredAt"].clone(),
+            json!("timeout")
+        )
+    );
+    assert_eq!(h.reminders(&dm).await[0]["state"], "expired");
+}
+
+#[tokio::test]
+async fn a_bro_card_without_a_task_is_never_superseded() {
+    let h = harness();
+    let (bot, _) = h.bro("ada").await;
+    let group = h.group_with(&bot).await;
+    let id = h.bro_post(&group, &bot).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(h.expire(Duration::zero()).is_empty());
+    assert_eq!(h.card(&id).await["status"], "pending");
+}
+
+#[tokio::test]
+async fn deleting_a_group_expires_its_open_cards_as_superseded() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let group = h.group_with(&bot).await;
+    let id = h.bro_post(&group, &bot).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = h
+        .call("DELETE", &format!("/api/groups/{group}"), None)
+        .await;
+    assert!(status.is_success(), "{body}");
+    let cause: Option<String> = h
+        .db()
+        .query_row(
+            "SELECT expire_cause FROM approvals WHERE id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cause.as_deref(), Some("superseded"));
+    assert_eq!(h.reminders(&dm).await[0]["state"], "expired");
+}
+
+#[tokio::test]
+async fn a_newer_card_with_another_action_for_the_same_task_does_not_supersede() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (task_id, older, _) = h.blocked_task(&dm, &bot);
+    let newer = {
+        let conn = h.db();
+        let now = crate::now_rfc3339();
+        crate::approvals::gate_mcp_task(
+            &conn,
+            &task_id,
+            "调用 notes.write",
+            "h2",
+            &now,
+            "notes",
+            "write",
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT id FROM approvals WHERE task_id = ?1 AND action = 'call'",
+            [&task_id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert!(h.expire(Duration::zero()).is_empty(), "different action");
+    assert_eq!(h.card(&older).await["status"], "pending");
+    assert_eq!(h.card(&newer).await["status"], "pending");
+    // The older card still expires by timeout at its `expiresAt`.
+    let expired = h.expire(Duration::hours(25));
+    assert!(expired.contains(&older), "{expired:?}");
+    let card = h.card(&older).await;
+    assert_eq!(
+        v03(&card),
+        (
+            json!("expired"),
+            card["answeredAt"].clone(),
+            json!("timeout")
+        )
+    );
+}
