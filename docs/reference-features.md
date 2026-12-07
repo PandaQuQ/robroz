@@ -41,6 +41,7 @@ robroz 的目标是做出一个开源版的 Grok Bot：用 Rust 自研、单机�
 - [v0.1.187](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.187)：`/compact` 和 `/context` 命令（相关 [#229](https://github.com/PandaQuQ/robroz/issues/229)）。
 - [v0.1.198](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.198)：技能里可以存放脚本。
 - 2026-12-07 合入 [#8626](https://github.com/milind-soni/OpenMausBot/pull/8626) 安全修复、[#8853](https://github.com/milind-soni/OpenMausBot/pull/8853) Rust connector。
+- 避坑笔记（[#8557](https://github.com/milind-soni/OpenMausBot/pull/8557)）：OpenMausBot 的 MCP Test 在 access token 被拒绝时，曾不先尝试 refresh 就清掉已保存的登录。robroz 的 MCP 目前没有 OAuth，只用静态密钥；以后做 OAuth 时，一次被拒绝的 access token 不要立刻清掉登录，先刷新；只有 refresh 本身被拒绝、或刷新后的 token 再次被拒绝，才结束登录。
 
 「第一期？」按 robroz 已冻结的范围填写：单机私有化，跑通「说话、建群、拉 Bot、本机 Docker 隔离运行、做完休眠」，外加一次定时简报和一次私聊接管。文件树、终端、桌面流、Bot 详情页、Webhook、MCP 网关、浏览器自动化、多租户等不在第一期。勾选列按 Panda 2026-11-20 的要求（「我只要一个完美的完整的 grok bot 体验」）由 PM 拍板后勾选：「是」的行打勾，待定项已全部定完。
 

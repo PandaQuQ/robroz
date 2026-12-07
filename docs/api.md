@@ -1338,6 +1338,8 @@ A stdio server starts `command` on the host, as the host user. Only fill in comm
 
 Secret input `McpSecretInput`: `{"name","in"?,"key"?}`. `name` is non-empty, has no whitespace, and is at most 64 characters. If `in` is omitted, stdio defaults to `env` and HTTP to `header`. Omitting `key` leaves the value unchanged (only meaningful on `PATCH`); `null` deletes that secret; a string sets it.
 
+Put API keys and tokens only in `secrets`. Do not put them in `url` (including query strings) or in `args`. `GET /api/mcp/servers` and `GET /api/groups/{id}/mcp` return `url` and `args` as they were stored, so anything written there is listed back to every caller of those endpoints. Secret values themselves are never returned (only `name`, `in`, `hasKey`, and optional `keyLast4`); values that appear in error text are replaced with `***`.
+
 A malformed body is always 400 「请求格式不正确」 (custom).
 
 ### GET /api/mcp/servers
