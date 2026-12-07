@@ -349,17 +349,17 @@ pub(crate) fn set_progress(
         return Ok(false);
     }
     // Guarded on the old `updated_at`: if the task moved meanwhile, leave it.
+    let at = newer_than(&updated_at);
     let changed = conn.execute(
         "UPDATE tasks SET progress = ?1, progress_data = ?5, updated_at = ?2
          WHERE id = ?3 AND state = 'running' AND container_up = 1 AND updated_at = ?4",
-        params![
-            text,
-            newer_than(&updated_at),
-            task_id,
-            updated_at,
-            progress.json()
-        ],
+        params![text, at, task_id, updated_at, progress.json()],
     )?;
+    // A hand-off's transcript keeps the receiving bro's own lines (#228),
+    // not the host's key moments.
+    if changed > 0 && progress.data.code == ProgressCode::Custom {
+        crate::handoff::record_progress(conn, task_id, &text, &at)?;
+    }
     Ok(changed > 0)
 }
 
@@ -405,6 +405,8 @@ mod tests {
              INSERT INTO tasks VALUES ('t2', 'done', 0, '2026-10-03T19:00:01.000Z', NULL, NULL);",
         )
         .unwrap();
+        // A progress write also checks for a hand-off (#228).
+        conn.execute_batch(crate::handoff::SCHEMA).unwrap();
         conn
     }
 
