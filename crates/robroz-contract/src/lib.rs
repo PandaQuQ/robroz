@@ -139,8 +139,10 @@ pub struct CreateTask {
 pub struct Say {
     pub body: String,
     /// v0.3 (#227): the person pressed "append" on a running task card, so
-    /// this line joins that task as a follow-up. Absent on an ordinary line,
-    /// which goes to the queue by default when its bro is busy. Old bodies
+    /// this line joins that task as a follow-up. The line belongs to that
+    /// task's bro; an `@name` in the body does not change the bro. Absent on
+    /// an ordinary line, which goes to the queue by default when its bro is
+    /// busy. Old bodies
     /// without it are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append_to_task_id: Option<String>,
@@ -159,8 +161,8 @@ pub struct Said {
     pub appended_to_task_id: Option<String>,
     /// v0.3 (#227): the id of the `queue` card (`queue:{messageId}`) when the
     /// message went to the queue (the default when its bro is busy and the
-    /// line did not carry `appendToTaskId`). Absent otherwise, so old JSON
-    /// is unchanged.
+    /// line did not carry `appendToTaskId`). `task` is then `null`. Absent
+    /// otherwise, so old JSON is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_id: Option<String>,
 }
