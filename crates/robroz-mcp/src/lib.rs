@@ -179,22 +179,48 @@ async fn call_tool_inner(
     }
 }
 
-pub(crate) fn stdio_transport(cfg: &ConnectConfig) -> Result<TokioChildProcess, String> {
+/// Prefix of every host setting (`ROBROZ_TOKEN`, `ROBROZ_MODEL_KEY`,
+/// `ROBROZ_BRAVE_KEY`, their `*_FILE` forms, ...). A stdio MCP server is a
+/// third-party program: it must not inherit the host's own credentials.
+const HOST_ENV_PREFIX: &str = "ROBROZ_";
+
+/// Names in `names` that the host keeps to itself and a stdio child must not inherit.
+fn host_only_env_names<I>(names: I) -> Vec<std::ffi::OsString>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    names
+        .into_iter()
+        .filter(|name| {
+            name.to_str()
+                .is_some_and(|n| n.to_ascii_uppercase().starts_with(HOST_ENV_PREFIX))
+        })
+        .collect()
+}
+
+/// The command for a stdio server: inherits the host environment except
+/// `ROBROZ_*`, then adds the server's own configured variables, which win.
+pub(crate) fn stdio_command(cfg: &ConnectConfig) -> Result<Command, String> {
     let command = cfg
         .command
         .as_deref()
         .ok_or_else(|| "请填写启动命令".to_string())?;
-    let args = cfg.args.clone();
-    let env = cfg.env.clone();
-    TokioChildProcess::new(Command::new(command).configure(|cmd| {
-        cmd.args(&args);
-        // A child left behind by a dropped client (or the host exiting) is killed.
-        cmd.kill_on_drop(true);
-        for (k, v) in &env {
-            cmd.env(k, v);
-        }
-    }))
-    .map_err(|err| format!("无法启动 MCP 进程：{err}"))
+    let mut cmd = Command::new(command);
+    cmd.args(&cfg.args);
+    // A child left behind by a dropped client (or the host exiting) is killed.
+    cmd.kill_on_drop(true);
+    for name in host_only_env_names(std::env::vars_os().map(|(name, _)| name)) {
+        cmd.env_remove(name);
+    }
+    for (k, v) in &cfg.env {
+        cmd.env(k, v);
+    }
+    Ok(cmd)
+}
+
+pub(crate) fn stdio_transport(cfg: &ConnectConfig) -> Result<TokioChildProcess, String> {
+    let cmd = stdio_command(cfg)?;
+    TokioChildProcess::new(cmd.configure(|_| {})).map_err(|err| format!("无法启动 MCP 进程：{err}"))
 }
 
 async fn serve_and_list<T, E, A>(transport: T) -> Result<Vec<ListedTool>, String>
@@ -479,5 +505,47 @@ mod tests {
             ..cfg
         };
         assert_eq!(fake.list_tools(&down).await.unwrap_err(), "boom");
+    }
+
+    #[test]
+    fn host_only_env_names_picks_robroz_prefix_only() {
+        let names = [
+            "PATH",
+            "ROBROZ_TOKEN",
+            "robroz_model_key",
+            "ROBROZ",
+            "MY_ROBROZ_X",
+        ]
+        .map(std::ffi::OsString::from);
+        let got = host_only_env_names(names);
+        assert_eq!(
+            got,
+            vec![
+                std::ffi::OsString::from("ROBROZ_TOKEN"),
+                std::ffi::OsString::from("robroz_model_key"),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_child_does_not_inherit_host_robroz_env() {
+        const HOST_VAR: &str = "ROBROZ_MCP_SCRUB_TEST_HOST_ONLY";
+        const OWN_VAR: &str = "ROBROZ_MCP_SCRUB_TEST_CONFIGURED";
+        std::env::set_var(HOST_VAR, "host-secret-value");
+        let cfg = ConnectConfig {
+            transport: TransportKind::Stdio,
+            command: Some("sh".into()),
+            args: vec![
+                "-c".into(),
+                format!("printf '[%s][%s]' \"${HOST_VAR}\" \"${OWN_VAR}\""),
+            ],
+            url: None,
+            env: vec![(OWN_VAR.into(), "own-value".into())],
+            headers: vec![],
+        };
+        let out = stdio_command(&cfg).unwrap().output().await.unwrap();
+        std::env::remove_var(HOST_VAR);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[][own-value]");
     }
 }

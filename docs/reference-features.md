@@ -1,15 +1,46 @@
 # 参考功能清单
 
-robroz 的目标是做出一个开源版的 Grok Bot：用 Rust 自研、单机可私有化的多智能体协同。本清单只记录参考产品**用户能看见、用得着的功能和行为**，供 Panda 勾选后按节点排期。写 Rust 和客户端的人照这份清单实现。读参考产品源码的规则见下面的「清洁室与来源边界」，按许可证分。
+robroz 的目标是做出一个开源版的 Grok Bot：用 Rust 自研、单机可私有化的多智能体协同。本清单只记录参考产品**用户能看见、用得着的功能和行为**，供 Panda 勾选后按节点排期。写 Rust 和客户端的人照这份清单实现。读参考产品源码的规则见下面的「清洁室与来源边界」。
 
-固定版本（只读其 README、`docs/`、许可证和公开预览/截图）：
+固定版本（2026-12-07 更新；对照起点为当日各仓库 `main` HEAD）：
 
 | 来源 | 固定版本 | 说明 |
 | --- | --- | --- |
-| [Comma](https://github.com/AFK-surf/Comma) | [`66ab3dc92475005aea9afd123df36a28e4ef86ab`](https://github.com/AFK-surf/Comma/tree/66ab3dc92475005aea9afd123df36a28e4ef86ab) | AGPL-3.0-only |
-| [CopilotKit OpenBot](https://github.com/CopilotKit/openbot) | [`8d18f5d88be67334678c7f18c54c3b4797976a20`](https://github.com/CopilotKit/openbot/tree/8d18f5d88be67334678c7f18c54c3b4797976a20) | 应用 MIT；CopilotKit Intelligence 另行授权，robroz 不使用 |
-| [OpenMausBot](https://github.com/milind-soni/OpenMausBot) | [`ecabd15caa08f674877e155d03c553c30a35a63b`](https://github.com/milind-soni/OpenMausBot/tree/ecabd15caa08f674877e155d03c553c30a35a63b) | 主体 Apache-2.0；`enterprise/` 为独立商业许可，**不参考、不使用** |
+| [Comma](https://github.com/AFK-surf/Comma) | [`9792ffdc4e168a96563654279f463607b4c7ebb3`](https://github.com/AFK-surf/Comma/tree/9792ffdc4e168a96563654279f463607b4c7ebb3)（2026-12-07） | AGPL-3.0-only；最新发布 [android-v0.2.0-312](https://github.com/AFK-surf/Comma/releases/tag/android-v0.2.0-312)（2026-11-30） |
+| [CopilotKit OpenBot](https://github.com/CopilotKit/openbot) | [`1d8d766a80938a2412eaacf1219246bb828640c8`](https://github.com/CopilotKit/openbot/tree/1d8d766a80938a2412eaacf1219246bb828640c8)（2026-12-07） | 应用 MIT；CopilotKit Intelligence 另行授权，robroz 不使用；最新发布 [v1.2.12](https://github.com/CopilotKit/openbot/releases/tag/v1.2.12)（2026-12-06） |
+| [OpenMausBot](https://github.com/milind-soni/OpenMausBot) | [`a9229c37c426d8ef36e47056207ae840ad7441df`](https://github.com/milind-soni/OpenMausBot/tree/a9229c37c426d8ef36e47056207ae840ad7441df)（2026-12-07） | 主体 Apache-2.0；`enterprise/` 为独立商业许可，**不参考、不使用**；最新发布 [v0.1.198](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.198)（2026-12-06） |
 | Grok Bot 用户能看到的行为 | — | 只写用户看得见的产品行为，不写内部提示词或配置 |
+
+## 自上一固定版本以来的功能（2026-12-07 核对）
+
+上一固定版本为 Comma [`66ab3dc92475005aea9afd123df36a28e4ef86ab`](https://github.com/AFK-surf/Comma/tree/66ab3dc92475005aea9afd123df36a28e4ef86ab)（2026-10-27）、OpenBot [`8d18f5d88be67334678c7f18c54c3b4797976a20`](https://github.com/CopilotKit/openbot/tree/8d18f5d88be67334678c7f18c54c3b4797976a20)（2026-11-07）、OpenMausBot [`ecabd15caa08f674877e155d03c553c30a35a63b`](https://github.com/milind-soni/OpenMausBot/tree/ecabd15caa08f674877e155d03c553c30a35a63b)（2026-11-20）。下文只记参考产品此后新出现、用户能看见的功能，不是 robroz 已实现的行为。文中的 robroz issue 链接只表示相关跟踪项。
+
+### Comma
+
+最新发布：[android-v0.2.0-312](https://github.com/AFK-surf/Comma/releases/tag/android-v0.2.0-312)（2026-11-30）。该发布之后 `main` 上仍有提交，标题多为 `Sync Comma source`，没有新的 release notes。
+
+- [android-v0.2.0-311](https://github.com/AFK-surf/Comma/releases/tag/android-v0.2.0-311)（2026-11-12）：语音输入；订单、票、行程、预订、付款、媒体等聊天卡；可在卡片上填写凭据；可在聊天里添加自定义 MCP、安装插件。
+- [android-v0.2.0-312](https://github.com/AFK-surf/Comma/releases/tag/android-v0.2.0-312)（2026-11-30）：People 视图；多会话任务名单；新版手机审批卡；图片分组附件；任务深链接。
+
+### OpenBot
+
+从上一固定版本之后到 [v1.2.12](https://github.com/CopilotKit/openbot/releases/tag/v1.2.12)（2026-12-06）有多次发布，其中 [v1.0.0](https://github.com/CopilotKit/openbot/releases/tag/v1.0.0) 在 2026-11-09，[v1.2.0](https://github.com/CopilotKit/openbot/releases/tag/v1.2.0) 在 2026-11-25。详见 [CHANGELOG](https://github.com/CopilotKit/openbot/blob/main/CHANGELOG.md)。
+
+- 1.0：同一应用可连接多个账号；审批卡上标明所用账号。
+- 1.2：可同时接入多家 AI，每家一个，可用登录或密钥。
+- 1.2.12：Bot 绘制的图表可存成产物；对话已经往前走、无人回答的审批会自动关掉（相关 [#226](https://github.com/PandaQuQ/robroz/issues/226)）；Bot 忙碌时收到的消息会排队，空闲后再处理（相关 [#227](https://github.com/PandaQuQ/robroz/issues/227)）。
+- [#3102](https://github.com/CopilotKit/openbot/pull/3102)：按人、Bot、模型统计 token 用量，可导出 CSV（相关 [#230](https://github.com/PandaQuQ/robroz/issues/230)）。
+
+### OpenMausBot
+
+到 [v0.1.198](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.198)（2026-12-06）。该发布之后 `main` 上还合入了安全修复和 Rust connector。
+
+- [v0.1.177](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.177)：Bot 之间交接工作时显示可点开的 chip，可查看交接过程（相关 [#228](https://github.com/PandaQuQ/robroz/issues/228)）。
+- [v0.1.178](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.178)：Skill Burger，把 Bot 实际做过的步骤叠成一张卡，可存成可重复使用的技能（相关 [#231](https://github.com/PandaQuQ/robroz/issues/231)）；每个对话可以单独有记忆。
+- [v0.1.182](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.182)：群聊里的话题按 feed 排列，打开的话题放在旁边。
+- [v0.1.187](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.187)：`/compact` 和 `/context` 命令（相关 [#229](https://github.com/PandaQuQ/robroz/issues/229)）。
+- [v0.1.198](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.198)：技能里可以存放脚本。
+- 2026-12-07 合入 [#8626](https://github.com/milind-soni/OpenMausBot/pull/8626) 安全修复、[#8853](https://github.com/milind-soni/OpenMausBot/pull/8853) Rust connector。
 
 「第一期？」按 robroz 已冻结的范围填写：单机私有化，跑通「说话、建群、拉 Bot、本机 Docker 隔离运行、做完休眠」，外加一次定时简报和一次私聊接管。文件树、终端、桌面流、Bot 详情页、Webhook、MCP 网关、浏览器自动化、多租户等不在第一期。勾选列按 Panda 2026-11-20 的要求（「我只要一个完美的完整的 grok bot 体验」）由 PM 拍板后勾选：「是」的行打勾，待定项已全部定完。
 
@@ -37,7 +68,7 @@ robroz 做成 IM 软件，对标微信和 WhatsApp。下面四项 2026-11-20 由
 ## 目的与规则
 
 - 只参考功能和行为，用来对照 robroz 已有节点（节点 1 契约、节点 2 宿主机编排、节点 3 沙盒和共享卷、节点 4 权限、节点 5 定时、节点 6 客户端、节点 7 联调）。不新增节点；对不上已有节点的标「后续（第一期范围外）」。
-- 不抄、不逐行翻译对方的应用源码。Elixir 或 TypeScript 逐行译成 Rust 同样算衍生作品。宽松许可的项目可以读源码学实现，见「清洁室与来源边界」。
+- 不抄、不逐行翻译对方的应用源码。Elixir 或 TypeScript 逐行译成 Rust 同样算衍生作品。三个参考仓库的源码都可以读，只用来学思路；见「清洁室与来源边界」。
 - 每项在「来源」列注明出处，链接到该版本的 README 或文档章节。没在文档或公开预览里核到的不写，或标「待核」。
 - OpenMausBot 的 `enterprise/` 以及仅在该目录/商业许可下出现的能力（白标、公司 SSO、托管登录适配、许可制月度支出上限、按模型售价出账等）一律不列入功能行。
 
@@ -166,10 +197,11 @@ robroz 做成 IM 软件，对标微信和 WhatsApp。下面四项 2026-11-20 由
 ## 清洁室与来源边界
 
 - **允许**：各项目的 README、文档站点、仓库内 `docs/`（含用户手册、工程契约中的产品说明）、LICENSE / 仓库许可元数据、公开截图与演示图。
-- **宽松许可（MIT、Apache-2.0、BSD、ISC 等）可以读源码**（2026-11-26 起）：可以打开源码文件，学它是怎么实现的。不能整段搬，也不能逐行翻译。确实要借一小段时，保留原版权头，Apache-2.0 的还要带上 NOTICE，并在 PR 正文里单独写明来源、许可证和行号。
-- **GPL、AGPL、其他 copyleft 许可或许可证不明确的项目，禁止读源码**：不打开、不阅读、不摘录源码文件（如 `.ex`、`.exs`、`.tsx`、`.ts`、`.jsx`、`.js`、`.rs`、`.css` 等）。文档里提到源码路径的，只当出处看，不点进去。许可证以仓库根目录的 LICENSE 为准，判断不了的按不明确处理。
-- 本文 2026-11-26 之前写的条目都没有打开过任何一方的源码。
-- **未写进文档的字段或交互标「未说明」**，不靠猜。宽松许可的项目可以从源码核实后补上，并注明看的是哪个文件、哪个版本；copyleft 或许可证不明确的项目不能用源码补。
+- **可以读参考仓库的源码和 diff，只用来学思路**（2026-12-07 起）。三个对照仓库都适用。不能整段搬，也不能逐行翻译。robroz 是 AGPL 加商业授权的双许可，从 GPL 或 AGPL 的仓库把代码搬进来，之后就无法再单独做商业授权。
+- 宽松许可（MIT、Apache-2.0、BSD、ISC 等）的项目，若确实要借一小段，须保留原版权头，Apache-2.0 的还要带上 NOTICE，并在 PR 正文里单独写明来源、许可证和行号。即便如此，robroz 仍然以自研为默认，本清单只参考功能和行为。
+- OpenMausBot 的 `enterprise/` 仍不参考、不使用。
+- 本文 2026-11-26 之前写的条目都没有打开过任何一方的源码。2026-12-07 起补充的条目来自 release notes、changelog 和已合并 PR 说明。
+- **未写进文档的字段或交互标「未说明」**，不靠猜。从源码核实后补上的，须注明看的是哪个文件、哪个版本。
 - **robroz 节点列**对照：`hive`（第一期范围）、`hive-2`（卡片规则）、`hive-3`（接口契约）、`hive-4`（权限、恢复、定时简报）、`hive-5`（验收顺序，尤其第 6 节客户端）。对不上的标「待定」；第一期明确不做的标「不在第一期」。
 
 | 节点 | 用来对照的要点 |
@@ -185,7 +217,7 @@ robroz 做成 IM 软件，对标微信和 WhatsApp。下面四项 2026-11-20 由
 ## 1. Comma（AFK-surf/Comma）
 
 - 仓库：[https://github.com/AFK-surf/Comma](https://github.com/AFK-surf/Comma)
-- 对照版本固定在 `66ab3dc92475005aea9afd123df36a28e4ef86ab`（2026-10-27「Sync Comma source」）。仓库内 README / `docs/` 均按该 SHA 的 raw 读取。
+- 对照版本固定在 `9792ffdc4e168a96563654279f463607b4c7ebb3`（2026-12-07 `main` HEAD，「Sync Comma source」）。最新发布 [android-v0.2.0-312](https://github.com/AFK-surf/Comma/releases/tag/android-v0.2.0-312)（2026-11-30）。上一固定版本为 `66ab3dc92475005aea9afd123df36a28e4ef86ab`（2026-10-27）。下文 1.a–1.f 仍按上一固定版本的 README / `docs/` 摘录，出处链接保持该 SHA；该日之后的功能见文首「自上一固定版本以来的功能」。
 - 产品文档站 [https://comma.surf/docs](https://comma.surf/docs) 可能新于该 pin；下文凡引用文档站，都会标明，不当成 pin 里已写死的内容。
 - 同仓库还有一份《Bridge For Teams 用户手册》（`docs/user_manual/bridge_for_teams/manual_zh.tex`），面向的是 [teams.bridge.surf](https://teams.bridge.surf) 的 Dashboard，**不是**个人版 Comma 应用。单独放在本节附录，避免和 Comma Web / Mac 界面混在一起。
 
@@ -311,7 +343,7 @@ BFT 手册**没有**单独的审批卡字段表，也没有 In progress / Needs 
 ## 2. OpenBot（CopilotKit/OpenBot）
 
 - 仓库：[https://github.com/CopilotKit/OpenBot](https://github.com/CopilotKit/OpenBot)（本会话 transcript 未能回放 Panda 当时贴出的原链接，按公开项目与房间上下文认定为此仓）。
-- 文档：[README](https://raw.githubusercontent.com/CopilotKit/OpenBot/main/README.md)、[docs/README.md](https://raw.githubusercontent.com/CopilotKit/OpenBot/main/docs/README.md)、[How OpenBot works](https://raw.githubusercontent.com/CopilotKit/OpenBot/main/docs/how-openbot-works.md)、以及 [open.bot](https://open.bot/)、[changelog](https://open.bot/changelog)。读取的是当前 `main` / 文档站，**没有**像 Comma 那样锁 SHA。
+- 对照版本固定在 `1d8d766a80938a2412eaacf1219246bb828640c8`（2026-12-07 `main` HEAD）。最新发布 [v1.2.12](https://github.com/CopilotKit/openbot/releases/tag/v1.2.12)（2026-12-06）。上一固定版本为 `8d18f5d88be67334678c7f18c54c3b4797976a20`（2026-11-07）。文档：[README](https://raw.githubusercontent.com/CopilotKit/OpenBot/main/README.md)、[docs/README.md](https://raw.githubusercontent.com/CopilotKit/OpenBot/main/docs/README.md)、[How OpenBot works](https://raw.githubusercontent.com/CopilotKit/OpenBot/main/docs/how-openbot-works.md)、以及 [open.bot](https://open.bot/)、[changelog](https://open.bot/changelog)。下文 2.a–2.e 仍按撰写时的 `main` / 文档站摘录；该日之后的功能见文首「自上一固定版本以来的功能」。
 - 许可提醒（只作背景，不是界面）：应用源码为 MIT，**CopilotKit Intelligence 另行授权**。见 README License 节。
 
 OpenBot 的产品模型不是「一块任务看板」，而是「对话里给 Bot 工作，Bot 在对话里汇报、出结果卡、在动作前问你」。八件套：Conversations、Routines、Memory、Skills、Apps、Computer、Approvals、Activity。[How OpenBot works](https://raw.githubusercontent.com/CopilotKit/OpenBot/main/docs/how-openbot-works.md)
@@ -397,7 +429,7 @@ robroz 的四态（queued / running / blocked / done）在 OpenBot 文档里没�
 
 ### 许可（仅来自 LICENSE、LICENSING.md、enterprise/LICENSE 与仓库元数据）
 
-对照版本已在文首固定为 `ecabd15caa08f674877e155d03c553c30a35a63b`。下列许可结论在该 SHA 上核对过，与当时 main 上的文本一致。`enterprise/` **不参考、不使用**。
+对照版本已在文首固定为 `a9229c37c426d8ef36e47056207ae840ad7441df`（2026-12-07 `main` HEAD）。最新发布 [v0.1.198](https://github.com/milind-soni/OpenMausBot/releases/tag/v0.1.198)（2026-12-06）。上一固定版本为 `ecabd15caa08f674877e155d03c553c30a35a63b`（2026-11-20）。下列许可结论在上一固定版本上核对过，与当时 main 上的文本一致。`enterprise/` **不参考、不使用**。该日之后的功能见文首「自上一固定版本以来的功能」。
 
 - 仓库：[https://github.com/milind-soni/OpenMausBot](https://github.com/milind-soni/OpenMausBot)
 - GitHub 仓库许可元数据：`Apache License 2.0`（SPDX `Apache-2.0`）。[API](https://api.github.com/repos/milind-soni/OpenMausBot)
@@ -521,6 +553,6 @@ robroz 的四态（queued / running / blocked / done）在 OpenBot 文档里没�
 
 ## 许可提醒
 
-- Comma 的原创代码是 AGPL-3.0-only。修改后通过网络提供服务，要向使用者提供对应源码。robroz 不拷贝、不翻译它的代码。
+- Comma 的原创代码是 AGPL-3.0-only。修改后通过网络提供服务，要向使用者提供对应源码。源码可以读，只用来学思路；robroz 不拷贝、不翻译它的代码。
 - OpenBot 应用源码是 MIT，但 CopilotKit Intelligence 另行授权；robroz 不使用 Intelligence，也不把它写进实现依赖。
 - OpenMausBot 主体是 Apache-2.0：若直接复用其开源代码，须保留许可证、NOTICE 和署名。`enterprise/` 使用独立的 OpenMausBot Enterprise License，生产启用要组织授权，那一部分标为**不参考 / 不使用**。即便 Apache-2.0 比 AGPL 宽松，robroz 仍然只用 Rust 自研，本清单只参考功能和设计，不把对方代码搬进仓库。
