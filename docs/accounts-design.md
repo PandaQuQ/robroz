@@ -149,7 +149,8 @@ No `group_people` table: groups are not shared between users.
   `local-admin`.
 - **v0.2 single-token mode:** `ROBROZ_TOKEN` / `ROBROZ_TOKEN_FILE` keeps
   working and resolves to `local-admin`, which is an admin. How it is stored
-  when accounts are enabled is open question 3.
+  when accounts are enabled: hashed only, upserted on each start (section 9,
+  decision 3).
 - Failed token attempts: bounded by
   [#234](https://github.com/PandaQuQ/robroz/issues/234) (per IPv4 address or
   IPv6 /64, 429 with `Retry-After`).
@@ -185,8 +186,8 @@ The last remaining admin cannot be disabled or demoted.
   (`host/src/approvals.rs:799`).
 - A card in another user's group or DM is 404 for anyone else, rather than the
   403 `approval_forbidden` / `not_owner` that exists today. The owner-only 403
-  stays for a caller who can see the card but is not the owner; under full
-  isolation that case should not happen (open question 2).
+  would only matter for a caller who can see the card but is not the owner;
+  under full isolation that case cannot happen (section 9, decision 2).
 
 ## 6. Isolation rules
 
@@ -215,7 +216,7 @@ The last remaining admin cannot be disabled or demoted.
 
 Existing endpoints keep their request and response shapes; only who may call
 them and what lists contain changes. Whether narrowing a list for a member
-counts as a behaviour change that needs Panda's approval is open question 1.
+applies only behind the accounts switch (section 9, decision 1).
 
 New endpoints (proposal):
 
@@ -240,43 +241,66 @@ member calling an admin-only settings endpoint.
 - A v0.2 client with the same env token keeps working and sees everything the
   bootstrap admin owns, which is all existing data.
 
-## 9. Open questions for Panda
+## 9. Decisions and open questions
 
-1. **Contract "additive only" vs narrowing lists.** Filtering
-   `GET /api/groups` and similar lists, and turning today's 403
-   `not_group_member` into 404, changes behaviour for existing callers. Is
-   that acceptable, or should it be behind the accounts opt-in so a
-   single-token host behaves exactly as v0.2?
-2. **Owner-only 403 on approvals.** Under full isolation, can anyone but the
-   owner ever see a card? If not, should `approval_forbidden` /
-   `not_owner` and `not_bro_owner` become 404 as well?
-3. **Env token with accounts enabled.** Store `ROBROZ_TOKEN` hashed as the
-   admin's `environment` token and upsert it on each start (so rotating the
-   secret works), or keep comparing it as today?
+### Decided by the PM
+
+1. **Narrowing lists and 403 to 404 (decided by PM).** Both only apply behind
+   the accounts switch. Single-token mode stays byte-identical to v0.2, so the
+   contract's additive-only rule is not violated. With accounts on, lists are
+   narrowed and the 403s become 404.
+2. **Owner-only 403 codes (decided by PM).** With accounts on,
+   `approval_forbidden`, `not_owner` and `not_bro_owner` all become 404, so
+   another user's resource is not revealed. Single-token mode is unchanged.
+   Clarification (PM): under full isolation a user can never see another
+   user's bro, so 403 `not_bro_owner` cannot occur in accounts mode.
+   Single-token mode keeps 403 `not_bro_owner`, so the mobile client's
+   owner-only message (for example "only this bro's owner can change the
+   avatar", `mobile/src/api.rs` in
+   [robroz-client](https://github.com/PandaQuQ/robroz-client)) still works.
+3. **Env token (decided by PM).** `ROBROZ_TOKEN` is stored hashed only, and
+   upserted on every start as the admin's `environment` token, so rotating the
+   secret takes effect.
+8. **`usage_forbidden` (decided by PM).** It is removed from the contract in
+   [#238](https://github.com/PandaQuQ/robroz/pull/238).
+9. **Loopback without a token (decided by PM).** Once any personal token
+   exists, loopback must also send a token.
+11. **Accounts switch (decided by PM).** It is explicit configuration. It is
+    never turned on automatically by creating a second user.
+
+### Open for Panda
+
 4. **May members propose Allow-rule changes** (#210)? Options: (a) members may
    propose, an admin approves the `rule_add` / `rule_delete` card; (b)
    members get 403 on `POST` / `DELETE /api/settings/review-rules`.
+   *PM recommends (a): a member may propose rule changes, and an admin
+   approves the card.*
 5. **Memories and skills `scope=user`.** Make it per owner with an additive
    column, existing rows going to the bootstrap admin?
+   *PM recommends: add an owner column for `scope=user`; legacy data goes to
+   the bootstrap admin.*
 6. **MCP endpoints for members.** Admin-only for the whole catalog
    (`/api/mcp/servers`, `…/{id}`, `/test`, `/tools`, `approve-command`), or
    may members read the list? And does a member keep enabling MCP on their
    own groups (`/api/groups/{id}/mcp`)?
+   *PM recommends: only an admin manages the MCP catalog; members can see the
+   list but not the secrets, and can still toggle MCP in their own groups.*
+   *Decided by PM, as part of this recommendation: with accounts on, a member
+   listing MCP servers gets only `name`, `id` and the enabled state; `url` has
+   its query string stripped, and `args` is omitted. Admins and single-token
+   mode see them unchanged. This is safe without waiting for
+   [#235](https://github.com/PandaQuQ/robroz/issues/235), which still awaits
+   Panda.*
 7. **Model and search settings.** May members read them (`hasKey` /
    `keyLast4`), or are they admin-only?
-8. **Usage of another user.** With usage per user for everyone, there is no
-   request for another user's usage to answer. Should `usage_forbidden` still
-   exist in the contract, or be dropped in #238?
-9. **Loopback without a token once accounts exist.** Keep it acting as the
-   bootstrap admin, or require a token as soon as any personal token exists?
+   *PM recommends: only an admin can read the model and search settings.*
 10. **When a user's account is deleted, what happens to their bros and
-    groups?** (a) Export, then delete with the account (recommended); (b)
-    transfer to an admin. (b) conflicts with "admins do not see other users'
-    bros".
-11. **Opt-in switch.** How are accounts turned on: implicitly when the first
-    extra user is created, or by an explicit setting?
+    groups?** (a) Export, then delete with the account; (b) transfer to an
+    admin. (b) conflicts with "admins do not see other users' bros".
+    *PM recommends (a): export first, then delete the account together with
+    its bros and groups.*
 
 **Risks, not questions.** Model and MCP secrets stay plaintext in SQLite, as
 today. Stdio MCP servers run as child processes of the host. Without a shared
 host for builds, checks run in GitHub CI, which is currently failing to start
-on every run (account-side).
+on every run because of the GitHub Actions incident (cause confirmed).
