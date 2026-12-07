@@ -47,6 +47,7 @@ v0.2 账号的第一部分已经发布（[#174](https://github.com/PandaQuQ/robr
 | `GET/PUT /api/groups/{id}/mcp…` | 不检查调用者 | `host/src/mcp.rs:852-931` |
 | `/api/memories`、`/api/skills` | 不检查调用者；`scope=user` 指宿主上所有 bro | `host/src/memories.rs:3-10, 36-47` |
 | `POST /api/queue/{id}/remove` | 跟进项（#241，忙时排队）：还没检查调用者，和 `/say` 一样。开了账号以后必须检查调用者能否看到这个群，否则 404 | `host/src/queue.rs`（#241，尚未合并） |
+| `GET /api/groups/{id}/handoffs/{handoffId}/transcript` | 跟进项（#245，交接）：还没检查调用者，只看群是否存在，和 `/events` 一样。开了账号以后必须检查调用者能否看到这个群，否则 404 | `host/src/handoff.rs:transcript_route` |
 | `POST` / `DELETE /api/settings/review-rules…` | 不检查角色；生成一张卡 | `host/src/review/rules.rs:116-157` |
 
 `may_answer` 细节（`host/src/approvals.rs:766-801`）：卡不存在 → `Ok`（后面返回 404）；卡属于一个还存在的 bro → 只有这个 bro 的主人；设置类卡（`botId` = `settings`）→ 只有管理员；**最后一个分支**（卡的 bro 已经不存在）→ `Ok`，任何人。`docs/permissions.md:48` 已经写明 v0.3 会让最后一个分支只有管理员能回答，并且删除 bro 时把它待处理的卡标为已过期。

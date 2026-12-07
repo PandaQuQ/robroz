@@ -1521,6 +1521,16 @@ The host writes hand-offs since the #228 implementation (`host/src/handoff.rs`):
 - **Push.** A change to the turn task or a new line pushes the card again with the same `id` (event log triggers on `tasks` and `handoffs`). It never counts as unread. Deleting the group deletes its hand-offs.
 - **Clients.** Mobile clients before robroz-client v0.2.1 fail on a `handoff` event, so this ships only after that release.
 
+PM decisions on the #228 implementation (#245), all recorded here; the contract text above is unchanged:
+
+1. The host does not write `via: "router"`. The per-bro Router splits work into steps inside one bro and never passes it to another bro; bro-to-bro `@name` hand-off is the counterpart. A bro the single responder picked has no sending bro, so that is not a hand-off either. The `router` value stays in the `via` enum.
+2. A named bro that stays silent on its turn leaves no card, and its transcript is 404 `handoff_not_found`, because hidden turns stay invisible.
+3. `brief` is at most 120 characters ("…" included). A longer line is cut, never rejected. The cut counts Unicode scalar values (`char`), so it never splits a character.
+4. The `instruction` line is the sender's whole reply, including its leading `@name`.
+5. `progress` lines are only the receiving bro's own `robroz-progress:` lines, not the host's own progress moments. Failed deliveries and silence add no `reply` line.
+6. A `since` that is not a whole number of 0 or more is 400 `bad_request`, the existing fallback code; the contract defines no code for it.
+7. Anyone who can read the group can read the transcript. Today the route only checks that the group exists, like `/events`; the caller check comes with accounts (see [accounts-design.md](accounts-design.md), "Where the caller is not checked yet").
+
 ### /compact and /context (#229)
 
 `POST /api/groups/{id}/say` is **unchanged**: a body of `/compact` sent there is an ordinary message. The client recognises the two lines itself (`SlashCommand::parse`: exactly `/compact` or `/context` after trimming, lower case, no argument) and calls these routes instead of sending anything. No message, task or card is created, and the bro is not asked.

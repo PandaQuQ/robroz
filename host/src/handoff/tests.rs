@@ -102,6 +102,30 @@ fn the_brief_is_one_short_line() {
     let cut = brief(&"a".repeat(BRIEF_MAX + 1)).unwrap();
     assert_eq!(cut.chars().count(), BRIEF_MAX);
     assert!(cut.ends_with('…'));
+    let exact = "b".repeat(BRIEF_MAX);
+    assert_eq!(
+        brief(&exact).as_deref(),
+        Some(exact.as_str()),
+        "not cut at the max"
+    );
+}
+
+#[test]
+fn a_long_brief_is_cut_on_a_char_boundary_and_never_rejected() {
+    // 1, 2, 3 and 4 byte characters, with spaces, far past the limit.
+    let words = ["记", "é", "€", "🙂", "👨‍👩‍👧", "한"];
+    let long = (0..400)
+        .map(|i| words[i % words.len()])
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cut = brief(&long).expect("cut, not rejected");
+    assert_eq!(cut.chars().count(), BRIEF_MAX);
+    let kept = cut.strip_suffix('…').unwrap();
+    assert!(long.starts_with(kept), "a prefix, cut between characters");
+    assert!(long.is_char_boundary(kept.len()));
+    // A non-ASCII line of exactly the limit is kept whole.
+    let exact: String = "交接".chars().cycle().take(BRIEF_MAX).collect();
+    assert_eq!(brief(&exact).as_deref(), Some(exact.as_str()));
 }
 
 #[test]
