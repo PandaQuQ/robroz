@@ -104,6 +104,8 @@ The fixed host texts and their codes (`robroz_contract::error_codes`). A code is
 | `title_too_long` | 「标题太长，最多 80 个字」 | `TITLE_TOO_LONG` |
 | `instruction_too_long` | 「说明太长，最多 8000 个字」 | `INSTRUCTION_TOO_LONG` |
 | `memory_too_long` | 「内容太长，最多 2000 个字」 | `MEMORY_TOO_LONG` |
+| `profile_memory_full` | 「关于我最多 1000 个字」 | `PROFILE_MEMORY_FULL` |
+| `profile_scope_kind` | 「关于我只能放 profile」 | `PROFILE_SCOPE_KIND` |
 | `summary_one_line` | 「说明只能一行，最多 200 字」 | `SUMMARY_ONE_LINE` |
 | `rule_one_line` | 「规则只能一行，最多 200 字」 | `RULE_ONE_LINE` |
 | `command_invalid` | 「启动命令无效」 | `COMMAND_INVALID` |
@@ -1027,17 +1029,25 @@ curl -s -X PATCH $B/api/schedules/<scheduleId> -H 'content-type: application/jso
 
 ## Memories
 
-`Memory`: `{"id","scope","kind","text","source","status","createdAt","updatedAt","confirmId"?}`.
+`Memory`: `{"id","scope","kind","text","source","status","createdAt","updatedAt","confirmId"?,"sourceTaskId"?}`.
+
+There are two kinds of memory (PM decision):
+
+- **Personal profile library** (`scope` `user`, "about me"): basic information about the person. Every bro reads it. Only a person writes it (`POST` / `PATCH /api/memories`). It holds only `kind` `profile`. Its kept and pending entries (not forgotten) share a budget of 1,000 characters.
+- **Per-bro memory** (`scope` `bot:<botId>`): each bro's own memory. Bros do not see each other's.
 
 | Field | Values |
 | --- | --- |
-| `scope` | `user` (all bros) or `bot:<botId>` (only this bro) |
+| `scope` | `user` (the personal profile library, read by every bro) or `bot:<botId>` (only this bro) |
 | `kind` | `profile` / `habit` / `project` |
 | `source` | `user` (written by a person) / `bot` (proposed by a bro) |
 | `status` | `pending` (to confirm) / `kept` (in use) / `rejected` (denied, kept as a record and not used) |
 | `confirmId` | Optional. The confirm card's id while `pending` and that card is unanswered |
+| `sourceTaskId` | Optional (**contract change, needs PM review**; additive). The task in which a bro proposed this memory. Set only on memories a bro proposed (`source` `bot`); absent on memories a person wrote and on rows from before this field, so old JSON is unchanged |
 
 Forgetting is a soft delete; forgotten items are never returned. Code: `host/src/memories.rs`.
+
+**Migration of older databases.** On start, once, the host copies every not-yet-forgotten `scope` `user` memory whose `kind` is not `profile` to each existing bro as `bot:<botId>`, with the same `kind`, `text`, `source`, `status`, timestamps and `sourceTaskId` and a new id, and soft-deletes the original (`host/src/memories.rs:split_profile_library`). The run is recorded in the `memory_migrations` table, so it never repeats, and a bro created later does not get those copies. If there is no bro yet, nothing moves and the run is not recorded; it runs on a later start once a bro exists. For a pending original, its open confirm card is pointed at the copy of the bro that raised it; each other bro's copy gets its own copy of that card in the same group.
 
 ### GET /api/memories
 
@@ -1062,13 +1072,15 @@ A person adds a memory; `source` is `user`, `status` is `kept` immediately. A ma
 
 | Request field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `scope` | string | yes | `user` or `bot:<botId>`; the bot must exist. |
+| `scope` | string | yes | `user` (personal profile library; `kind` must be `profile`) or `bot:<botId>`; the bot must exist. |
 | `kind` | string | yes | |
 | `text` | string | yes | Trimmed, non-empty, at most 2,000 characters. |
 
 - 201 `Memory`.
 - 400 「请填写内容」 / 「内容太长，最多 2000 个字」.
 - 400 「scope 只能是 user 或 bot:<botId>」 / 「这个 bro 不存在」.
+- 400 `profile_scope_kind` 「关于我只能放 profile」: `scope` `user` with a `kind` other than `profile`.
+- 400 `profile_memory_full` 「关于我最多 1000 个字」: the new entry would take the personal profile library (`scope` `user`, kept and pending, not forgotten) past 1,000 characters. Characters are counted as Unicode scalar values of the stored `text`, the same way as `memory_too_long`. Nothing is stored and nothing is dropped silently.
 - 400 「kind 只能是 profile、habit 或 project」 / 「请求格式不正确」.
 
 ```sh
@@ -1082,6 +1094,8 @@ Only the fields that are sent are changed: `text`, `kind`, `scope` (same rules a
 
 - 200 `Memory`.
 - 400 「没有要改的内容」: none of the three was sent.
+- 400 `profile_scope_kind` 「关于我只能放 profile」: after the change, `scope` would be `user` and `kind` not `profile`.
+- 400 `profile_memory_full` 「关于我最多 1000 个字」: the change would make the personal profile library larger and take it past 1,000 characters. An edit that shrinks the library or leaves its size unchanged is allowed even if older rows already exceed the budget, so it can be trimmed back.
 - 404 「记忆不存在」: missing or already forgotten.
 - Other 400s are the same as `POST`.
 
@@ -1092,7 +1106,12 @@ Only the fields that are sent are changed: `text`, `kind`, `scope` (same rules a
 
 ### How memories are injected
 
-When a model is configured, the host adds memories whose `scope` is `user` or `bot:<assignee>`, `status=kept`, and that have not been forgotten, to the system prompt: a `You remember:` block, one line per item `[kind] text`, newest `updatedAt` first, at most 4,000 characters for the whole block; older items are dropped whole when it would overflow (`host/src/memories.rs:prompt_section`).
+When a model is configured, the host adds two memory blocks to the system prompt of the bro running the task, the personal profile library first, then the bro's own memories, separated by a blank line (`host/src/memories.rs:prompt_sections`):
+
+1. **`About the user:`** the personal profile library: `scope` `user`, `status=kept`, not forgotten. It has its own budget of 1,000 characters of stored `text` (Unicode scalar values, as for `memory_too_long`; the header and the `[kind]` prefixes are not counted), so a library within its budget is always injected in full and never competes with the bro's 4,000-character block. Only older databases can be over it: then the newest entries are kept and older whole entries are left out.
+2. **`You remember:`** the bro's own memories: `scope` `bot:<assignee>`, `status=kept`, not forgotten. At most 4,000 characters for the whole block, header included; older items are dropped whole when it would overflow (`prompt_section`).
+
+Both blocks have one line per item `[kind] text`, newest `updatedAt` first. A bro never gets another bro's memories.
 
 ---
 
@@ -1175,6 +1194,7 @@ A bro cannot write a memory or skill directly; it can only propose, and a person
 
 - **How to propose:** a line in the prompt or the model reply, `robroz-memory:{"kind":"habit","text":"周报用中文","scope":"user"}`, or `robroz-skill:{"slug":"weekly-report","title":"写周报","instruction":"先列三点","scope":"user"}`. `scope` may be omitted; it defaults to `bot:<assignee>`. The runner writes them to the group folder as `tasks/{taskId}/proposals.jsonl`; these lines do not go into `result.txt`.
 - **When they are collected:** when the task is `done` with no `failure`, the host reads this file and then deletes it. Each item is stored as a memory or skill with `source=bot`, `status=pending`, and a `confirm` card is issued.
+- **Memory proposals always land in the proposing bro's own scope** `bot:<assignee>`, whatever `scope` the line names. A memory proposal with `scope` `user` is not rejected; it is stored as `bot:<assignee>`, and its confirm card shows it as that bro's memory. A memory proposal that names another existing bro is stored as `bot:<assignee>` too. A bad `scope` (bad format or unknown bro) is still skipped. The stored memory's `sourceTaskId` is the task that proposed it. Skill proposals keep the old rule: the `scope` on the line is used, `user` included.
 - **What is not collected:** bad JSON, an unknown `type`, illegal fields, a bad `scope` or a missing bro; a memory with the same `scope`, `kind` and text (consecutive whitespace counts as one) that already exists and has not been forgotten (any status); a skill with the same `slug` that already exists and has not been forgotten. At most 20 items are collected per task (`PROPOSALS_PER_TASK_MAX`).
 - **Answering:** `POST /api/approvals/{confirmId}/approve` (becomes `kept`) or `/deny` (becomes `rejected`). The body, `answeredBy` and 404 「审批卡不存在」 are the same as for an approval card, and only the bro's owner may answer (403 `approval_forbidden`, `reason` `not_owner`; in v0.2 every caller is `local-admin`). An already answered confirm card still returns 409 「已经答过了」. This is the only way to change `status`.
 - Confirm cards live in the same table as approval cards, but they only appear as a `confirm` event and do not affect a status card's `waitingFor`. A new card counts as one unread.

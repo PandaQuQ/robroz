@@ -988,6 +988,28 @@ mod tests {
     }
 
     #[test]
+    fn old_memory_json_parses_and_stays_unchanged() {
+        let old = json!({
+            "id": "m1", "scope": "bot:ada", "kind": "habit", "text": "周报用中文",
+            "source": "bot", "status": "kept",
+            "createdAt": "2026-11-20T08:30:00.000Z", "updatedAt": "2026-11-20T08:30:00.000Z"
+        });
+        let memory: crate::Memory = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(memory.source_task_id, None);
+        assert_eq!(
+            serde_json::to_value(&memory).unwrap(),
+            old,
+            "None is not serialized"
+        );
+
+        let mut proposed = old;
+        proposed["sourceTaskId"] = json!("t1");
+        let memory: crate::Memory = serde_json::from_value(proposed.clone()).unwrap();
+        assert_eq!(memory.source_task_id.as_deref(), Some("t1"));
+        assert_eq!(serde_json::to_value(&memory).unwrap(), proposed);
+    }
+
+    #[test]
     fn instruction_from_steps_is_numbered_and_bounded() {
         let text = Skill::instruction_from_steps(Some(" Run weekly "), &steps());
         assert_eq!(

@@ -5,8 +5,13 @@ bro 记住的关于你的事（记忆），和 bro 会的做法（技能）。�
 ## 记忆
 
 - 三种 `kind`：`profile`（你是谁）、`habit`（你的工作习惯）、`project`（项目记录）。
-- `scope`：`user` 所有 bro 都能用，`bot:<botId>` 只给这个 bro（bro 必须存在）。
+- `scope` 分两种（PM 定的）：
+  - `user` 是**个人资料库**（「关于我」）：关于你的基础信息，所有 bro 都能读。只有你能写（`POST` / `PATCH /api/memories`）。这里只放 `kind: profile`，别的 `kind` 返回 400 `profile_scope_kind`「关于我只能放 profile」。
+  - `bot:<botId>` 是**这个 bro 自己的记忆**：各个 bro 互相看不到（bro 必须存在）。
 - `text` 去掉首尾空白后非空，最多 2000 个字符。
+- 个人资料库另有一个 1000 字符的额度：`scope: user`、`kept` 或 `pending`、没忘掉的条目，`text` 加起来最多 1000 个字符（按 Unicode 标量值数，和 `memory_too_long` 一样，不按字节）。`POST` / `PATCH` 会让它超过 1000 时返回 400 `profile_memory_full`「关于我最多 1000 个字」，不会悄悄丢掉。已经超过 1000 的旧库，改小或不变的 `PATCH` 仍然可以。
+- `sourceTaskId`（可选，契约只增不改，要 PM 审）：bro 提议的记忆记下是哪个任务提的；你自己写的不带。
+- 旧库迁移（只做一次）：`scope: user` 里 `kind` 不是 `profile` 的记忆，给每个 bro 各复制一份，存成 `bot:<id>`，`kind`、`text`、`source`、`status`、时间戳和 `sourceTaskId` 都不变，id 是新的；原来那条软删（`forgotten_at`）。做完记在 `memory_migrations` 表里，不会再做。一个 bro 都没有时先不动，也不记，等有了 bro 的那次启动再做。
 - 你自己记的（`POST /api/memories`）直接是 `kept`，`source=user`。bro 提的先是 `pending`，`source=bot`，要在确认卡上点了才算数。
 - 「忘掉」是软删：记下忘掉的时间，以后任何列表都不返回。忘掉 `pending` 的记忆时，它那张没回答的确认卡一起关掉，记成 `denied`，`answeredBy` 为 `null`。
 - `status` 只能通过确认卡改，`PATCH` 里带了也不理会。
@@ -27,6 +32,9 @@ bro 记住的关于你的事（记忆），和 bro 会的做法（技能）。�
 ```
 <固定开场白 robroz_model::SYSTEM_PROMPT>
 
+About the user:
+[profile] 我叫 Panda
+
 You remember:
 [habit] 周报用中文
 [profile] …
@@ -38,7 +46,8 @@ Your skills:
 
 | 段 | 选哪些 | 排序 | 上限 | 代码 |
 | --- | --- | --- | --- | --- |
-| 记忆 | `scope` 为 `user` 或 `bot:<执行者>`，`status=kept`，没忘掉 | `updatedAt` 从新到旧 | 整段 4000 个字符 | `memories::kept_for`、`prompt_section` |
+| 个人资料库 | `scope` 为 `user`，`status=kept`，没忘掉 | `updatedAt` 从新到旧 | `text` 合计 1000 个字符，单独算 | `memories::profile_kept`、`profile_prompt_section` |
+| 记忆 | `scope` 为 `bot:<执行者>`，`status=kept`，没忘掉 | `updatedAt` 从新到旧 | 整段 4000 个字符 | `memories::kept_for`、`prompt_section` |
 | 技能 | 同上，并且**已在该群启用** | `updatedAt` 从新到旧 | 整段 8000 个字符 | `skills::kept_for`、`prompt_section` |
 
 - 超过上限时整条丢掉最旧的，不截半条。
@@ -56,6 +65,7 @@ robroz-skill:{"slug":"weekly-report","title":"写周报","instruction":"先列�
 ```
 
 - 记忆的 `kind`、`text` 必填；技能的 `slug`、`title`、`instruction` 必填；`scope` 都可省，默认 `bot:<执行这个任务的 bro>`。
+- bro 提的记忆一律存进它自己的 `bot:<执行这个任务的 bro>`，不管那一行写的是什么 `scope`。写了 `scope: user` 的不拒收，改存到它自己名下，确认卡上也显示成它自己的记忆。写了别的 bro 的也一样。`scope` 写法不对或 bro 不存在的照旧跳过。技能提议不变，那一行写的 `scope` 照用，`user` 也可以。
 - runner 把它们写进群目录 `tasks/{taskId}/proposals.jsonl`，每行 `{"type":"memory",…}` 或 `{"type":"skill",…}`。这些行不进 `result.txt`。
 - 任务成功跑完（`done` 且没有 `failure`）后宿主机读这个文件，读完就删。没跑完、卡住、带 `failure` 的任务提的都不收。
 - 不收（直接跳过、不报错、不影响任务）：JSON 不对、`type` 不认识、必填字段不对或超长、`scope` 写法不对或 bro 不存在；已有同 `scope`、同 `kind`、同样文字（连续空白算一个）且没忘掉的记忆，不论状态；已有同 `slug` 且没忘掉的技能，不论状态。

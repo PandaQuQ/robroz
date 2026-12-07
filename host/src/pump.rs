@@ -438,7 +438,7 @@ fn start_task(
         };
         let section = if cfg.model.is_some() {
             system_extra(
-                crate::memories::prompt_section(&crate::memories::kept_for(conn, &task.assignee_bot_id)?),
+                crate::memories::prompt_sections(conn, &task.assignee_bot_id)?,
                 crate::skills::prompt_section(&crate::skills::kept_for(conn, &task.assignee_bot_id, &task.group_id)?),
             )
         } else {

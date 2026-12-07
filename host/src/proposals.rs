@@ -96,16 +96,22 @@ pub(crate) fn ingest(
                 let Ok(text) = memories::clean_text(&memory.text) else {
                     continue;
                 };
-                let Some(scope) = resolve_scope(conn, &bot_id, memory.scope.as_deref())? else {
+                // A bad scope (bad format, unknown bro) is still skipped.
+                if resolve_scope(conn, &bot_id, memory.scope.as_deref())?.is_none() {
                     continue;
-                };
+                }
+                // The personal profile library (`scope = user`) is written by
+                // the person only. A bro's memory always lands in its own
+                // scope, whatever scope the proposal names.
+                let scope = MemoryScope::for_bot(&bot_id).to_string();
                 if memories::has_live_duplicate(conn, &scope, memory.kind, &text)? {
                     continue;
                 }
                 let memory_id = new_id();
                 conn.execute(
-                    "INSERT INTO memories (id, scope, kind, text, source, status, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                    "INSERT INTO memories (id, scope, kind, text, source, status, created_at, updated_at,
+                                           source_task_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)",
                     params![
                         memory_id,
                         scope,
@@ -113,7 +119,8 @@ pub(crate) fn ingest(
                         text,
                         MemorySource::Bot.as_str(),
                         MemoryStatus::Pending.as_str(),
-                        now
+                        now,
+                        task_id
                     ],
                 )?;
                 insert_card(

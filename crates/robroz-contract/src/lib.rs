@@ -904,6 +904,11 @@ pub struct Memory {
     /// Absent otherwise, so old JSON is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_id: Option<String>,
+    /// The task in which a bro proposed this memory. Set only on memories a
+    /// bro proposed (`source = bot`); absent on memories a person wrote and on
+    /// rows from before this field. Absent otherwise, so old JSON is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task_id: Option<String>,
 }
 
 /// `GET /api/memories`, newest `updatedAt` first.
