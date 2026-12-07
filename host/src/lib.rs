@@ -34,6 +34,7 @@ mod model_settings;
 mod progress;
 mod proposals;
 mod pump;
+mod queue;
 pub mod responder;
 pub mod review;
 mod router;
@@ -450,6 +451,7 @@ fn router_from(state: AppState) -> Router {
         .route("/api/groups/{id}/messages", post(post_message))
         .route("/api/groups/{id}/tasks", post(create_task))
         .route("/api/groups/{id}/say", post(say::say))
+        .route("/api/queue/{id}/remove", post(queue::remove_route))
         .route("/api/groups/{id}/events", get(list_events))
         .route("/api/groups/{id}/unread", get(unread::group_unread))
         .route("/api/groups/{id}/read", post(unread::mark_read))
@@ -668,6 +670,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     review::migrate(conn)?;
     turns::migrate(conn)?;
     conn.execute_batch(follow_ups::SCHEMA)?;
+    conn.execute_batch(queue::SCHEMA)?;
     conn.execute_batch(router::SCHEMA)?;
     conn.execute_batch(timeouts::SCHEMA)?;
     groups::migrate(conn)?;
@@ -1436,10 +1439,11 @@ fn group_cards(
     timed.extend(approvals::timed_events(conn, group_id)?);
     timed.extend(approvals::reminder_events(conn, group_id)?);
     timed.extend(proposals::timed_events(conn, group_id)?);
+    timed.extend(queue::timed_events(conn, group_id)?);
     if let Some(since) = since {
         timed.retain(|item| item.changed_at.as_str() > since);
     }
-    // Choices, approvals, reminders and confirm cards are few; filter here.
+    // Choices, approvals, reminders, confirm and queue cards are few; filter here.
     if let Some(ids) = only {
         timed.retain(|item| ids.contains(&item.id));
     }
@@ -7699,6 +7703,26 @@ mod tests {
 
     // ---- follow-ups ----
 
+    /// `/say` with `appendToTaskId`: the person pressed "append" on that card.
+    async fn append_in(
+        app: &Router,
+        group_id: &str,
+        body: &str,
+        task_id: &str,
+    ) -> (StatusCode, Value) {
+        read_json(
+            call(
+                app,
+                post(
+                    &format!("/api/groups/{group_id}/say"),
+                    json!({ "body": body, "appendToTaskId": task_id }),
+                ),
+            )
+            .await,
+        )
+        .await
+    }
+
     fn task_ids_of(db: &Path, bot: &str) -> Vec<String> {
         let conn = Connection::open(db).unwrap();
         let mut stmt = conn
@@ -7725,7 +7749,7 @@ mod tests {
             "a new task: {first}"
         );
 
-        let (status, said) = say_in(&app, &group, "@Ada 加上上周的数据").await;
+        let (status, said) = append_in(&app, &group, "@Ada 加上上周的数据", &id).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(said["appendedToTaskId"], id.as_str());
         assert_eq!(
@@ -7789,7 +7813,7 @@ mod tests {
             "running"
         );
 
-        let (_, said) = say_in(&app, &group, "@Ada 加上上周的数据").await;
+        let (_, said) = append_in(&app, &group, "@Ada 加上上周的数据", &id).await;
         assert_eq!(said["appendedToTaskId"], id.as_str());
         assert_eq!(said["task"]["state"], "running");
 
@@ -7852,7 +7876,7 @@ mod tests {
         let first_start = running["startedAt"].as_str().unwrap().to_string();
         let created_at = running["createdAt"].clone();
 
-        let (_, said) = say_in(&app, &group, "@Ada 加上上周的数据").await;
+        let (_, said) = append_in(&app, &group, "@Ada 加上上周的数据", &id).await;
         assert_eq!(said["appendedToTaskId"], id.as_str());
         fake.finish(0);
         run_rounds(&path, &volumes, &mut fake, &model, 6);
@@ -7878,7 +7902,7 @@ mod tests {
             .unwrap()
             .execute("UPDATE tasks SET state = 'blocked' WHERE id = ?1", [&id])
             .unwrap();
-        let (_, said) = say_in(&app, &group, "@Ada 抄送老王").await;
+        let (_, said) = append_in(&app, &group, "@Ada 抄送老王", &id).await;
         assert_eq!(said["appendedToTaskId"], id.as_str());
         assert_eq!(said["task"]["state"], "blocked", "not a resume");
         assert_eq!(task_ids_of(&path, "b-ada"), vec![id.clone()]);
@@ -7887,11 +7911,20 @@ mod tests {
             .unwrap()
             .execute("UPDATE tasks SET state = 'done' WHERE id = ?1", [&id])
             .unwrap();
-        let (_, said) = say_in(&app, &group, "@Ada 再发一封").await;
-        assert!(
-            said.get("appendedToTaskId").is_none(),
+        let (status, said) = append_in(&app, &group, "@Ada 再发一封", &id).await;
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
             "a done task is not open: {said}"
         );
+        assert_eq!(said["code"], "append_target_closed");
+        assert_eq!(
+            messages(&events_of(&app, &group).await),
+            2,
+            "nothing stored"
+        );
+        let (_, said) = say_in(&app, &group, "@Ada 再发一封").await;
+        assert!(said.get("appendedToTaskId").is_none(), "{said}");
         assert_ne!(said["task"]["id"], id.as_str());
         assert_eq!(task_ids_of(&path, "b-ada").len(), 2);
     }
@@ -7906,7 +7939,7 @@ mod tests {
         let dm = bro["dmGroupId"].as_str().unwrap();
         let (_, first) = say_in(&app, dm, "整理周报").await;
         let id = first["task"]["id"].as_str().unwrap().to_string();
-        let (_, said) = say_in(&app, dm, "再加一段").await;
+        let (_, said) = append_in(&app, dm, "再加一段", &id).await;
         assert_eq!(
             said["appendedToTaskId"],
             id.as_str(),
@@ -7918,15 +7951,30 @@ mod tests {
             .unwrap()
             .execute("UPDATE tasks SET state = 'done' WHERE id = ?1", [&id])
             .unwrap();
+        let (status, said) = append_in(&app, dm, "下周的也整理", &id).await;
+        assert_eq!(status, StatusCode::CONFLICT, "done is not open: {said}");
+        assert_eq!(said["code"], "append_target_closed");
         let (_, said) = say_in(&app, dm, "下周的也整理").await;
-        assert!(
-            said.get("appendedToTaskId").is_none(),
-            "done is not open: {said}"
-        );
+        assert!(said.get("appendedToTaskId").is_none(), "{said}");
         assert_eq!(task_ids_of(&path, &bot).len(), 2);
 
         let group = two_bro_group(&app).await;
-        say_in(&app, &group, "@Ada 写周报").await;
+        let (_, ada) = say_in(&app, &group, "@Ada 写周报").await;
+        let ada_task = ada["task"]["id"].as_str().unwrap();
+        // "Append" on Ada's card with `@Bob`: the target task's bro (Ada)
+        // still wins; the name is ignored for routing.
+        let ada_tasks = task_ids_of(&path, "b-ada");
+        let bob_tasks = task_ids_of(&path, "b-bob");
+        let (status, said) = append_in(&app, &group, "@Bob 你看看", ada_task).await;
+        assert_eq!(status, StatusCode::CREATED, "{said}");
+        assert_eq!(said["appendedToTaskId"], ada_task, "{said}");
+        assert_eq!(said["task"]["id"], ada_task);
+        assert_eq!(said["task"]["assigneeBotId"], "b-ada");
+        assert_eq!(task_ids_of(&path, "b-ada"), ada_tasks);
+        assert_eq!(task_ids_of(&path, "b-bob"), bob_tasks);
+        // Another group's task is not this group's.
+        let (status, _) = append_in(&app, dm, "再加一段", ada_task).await;
+        assert_eq!(status, StatusCode::CONFLICT);
         let (_, said) = say_in(&app, &group, "@Bob 你看看").await;
         assert!(
             said.get("appendedToTaskId").is_none(),
@@ -7940,9 +7988,291 @@ mod tests {
         );
         assert_eq!(
             count(&path, "SELECT COUNT(*) FROM follow_ups"),
-            1,
-            "only the DM one"
+            2,
+            "the DM one and the append on Ada's task"
         );
+    }
+
+    // ---- busy-time queue (#227) ----
+
+    fn queue_cards(events: &Value) -> Vec<Value> {
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "queue")
+            .cloned()
+            .collect()
+    }
+
+    fn queue_card(events: &Value, id: &str) -> Value {
+        queue_cards(events)
+            .into_iter()
+            .find(|c| c["id"] == id)
+            .unwrap_or_else(|| panic!("no card {id}: {events}"))
+    }
+
+    fn drain_queue(db: &Path) -> Vec<String> {
+        let conn = Connection::open(db).unwrap();
+        crate::queue::drain(&conn, &super::now_rfc3339()).unwrap()
+    }
+
+    fn finish_task(db: &Path, id: &str) {
+        Connection::open(db)
+            .unwrap()
+            .execute("UPDATE tasks SET state = 'done' WHERE id = ?1", [id])
+            .unwrap();
+    }
+
+    async fn remove_queued(app: &Router, id: &str) -> (StatusCode, Value) {
+        read_json(call(app, post(&format!("/api/queue/{id}/remove"), json!({}))).await).await
+    }
+
+    #[tokio::test]
+    async fn a_line_for_a_busy_bro_waits_in_its_queue_and_leaves_it_in_order() {
+        let path = temp_db();
+        let volumes = temp_volumes();
+        let app = app_on(&path, &volumes);
+        let group = two_bro_group(&app).await;
+        let (_, first) = say_in(&app, &group, "@Ada 写周报").await;
+        let first_task = first["task"]["id"].as_str().unwrap().to_string();
+
+        let (status, second) = say_in(&app, &group, "@Ada 第二件").await;
+        assert_eq!(status, StatusCode::CREATED, "{second}");
+        assert!(second["task"].is_null(), "no task while queued: {second}");
+        assert!(
+            second.get("appendedToTaskId").is_none(),
+            "not a follow-up: {second}"
+        );
+        let second_id = second["message"]["id"].as_str().unwrap().to_string();
+        let second_card = format!("queue:{second_id}");
+        assert_eq!(second["queueId"], second_card.as_str());
+        let (_, third) = say_in(&app, &group, "@Ada 第三件").await;
+        let third_card = third["queueId"].as_str().unwrap().to_string();
+
+        // Another bro is not held up by Ada's queue.
+        let (_, bob) = say_in(&app, &group, "@Bob 看看").await;
+        assert!(bob["task"].is_object(), "{bob}");
+        assert!(bob.get("queueId").is_none(), "{bob}");
+
+        let events = events_of(&app, &group).await;
+        let card = queue_card(&events, &second_card);
+        assert_eq!(card["state"], "queued");
+        assert_eq!(card["position"], 1);
+        assert_eq!(card["botId"], "b-ada");
+        assert_eq!(card["botName"], "Ada");
+        assert_eq!(card["messageId"], second_id.as_str());
+        assert!(
+            card.get("taskId").is_none() && card.get("resolvedAt").is_none(),
+            "{card}"
+        );
+        assert_eq!(queue_card(&events, &third_card)["position"], 2);
+        assert_eq!(messages(&events), 4, "every line is still a message");
+        assert_eq!(task_ids_of(&path, "b-ada"), vec![first_task.clone()]);
+        assert_eq!(
+            count(
+                &path,
+                &format!("SELECT COUNT(*) FROM turns WHERE message_id = '{second_id}'")
+            ),
+            0,
+            "the round opens when the line leaves the queue"
+        );
+        assert!(
+            count(
+                &path,
+                "SELECT COUNT(*) FROM group_changes WHERE card_id LIKE 'queue:%'"
+            ) >= 2,
+            "queue cards are on the live stream"
+        );
+
+        // Still busy: nothing leaves.
+        assert!(drain_queue(&path).is_empty());
+
+        // Free, but lines still wait: a new one goes behind them.
+        finish_task(&path, &first_task);
+        let (_, fourth) = say_in(&app, &group, "@Ada 第四件").await;
+        let fourth_card = fourth["queueId"].as_str().unwrap().to_string();
+        assert_eq!(
+            queue_card(&events_of(&app, &group).await, &fourth_card)["position"],
+            3
+        );
+
+        // The oldest line goes first; the rest move up.
+        let started = drain_queue(&path);
+        assert_eq!(started.len(), 1, "one line per free bro");
+        let events = events_of(&app, &group).await;
+        let card = queue_card(&events, &second_card);
+        assert_eq!(card["state"], "dequeued");
+        assert_eq!(card["taskId"], started[0].as_str());
+        assert!(
+            card["resolvedAt"].is_string() && card.get("position").is_none(),
+            "{card}"
+        );
+        assert_eq!(queue_card(&events, &third_card)["position"], 1);
+        assert_eq!(queue_card(&events, &fourth_card)["position"], 2);
+        let task = statuses(&events)
+            .into_iter()
+            .find(|c| c["id"] == started[0].as_str())
+            .cloned()
+            .unwrap();
+        assert_eq!(task["state"], "queued");
+        assert_eq!(task["botId"], "b-ada");
+        assert_eq!(
+            count(
+                &path,
+                &format!(
+                    "SELECT COUNT(*) FROM turns WHERE message_id = '{second_id}' AND task_id = '{}'",
+                    started[0]
+                )
+            ),
+            1,
+            "its round opens with Ada's task first"
+        );
+        let prompt: String = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT prompt FROM tasks WHERE id = ?1",
+                [&started[0]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(prompt, "第二件", "the mention is stripped as usual");
+
+        // Ada is busy with it again; the next waits for it.
+        assert!(drain_queue(&path).is_empty());
+        finish_task(&path, &started[0]);
+        let next = drain_queue(&path);
+        let events = events_of(&app, &group).await;
+        assert_eq!(queue_card(&events, &third_card)["taskId"], next[0].as_str());
+        assert_eq!(queue_card(&events, &fourth_card)["position"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_queued_dm_line_runs_after_the_task_before_it() {
+        let path = temp_db();
+        let volumes = temp_volumes();
+        let app = app_on(&path, &volumes);
+        let (_, bro) = new_bro(&app, Some(json!({ "name": "小明" }))).await;
+        let dm = bro["dmGroupId"].as_str().unwrap();
+        let (_, first) = say_in(&app, dm, "整理周报").await;
+        let (_, second) = say_in(&app, dm, "再写个月报").await;
+        let queue_id = second["queueId"].as_str().unwrap().to_string();
+
+        let model = TurnModel::new(&[Ok("周报好了。"), Ok("月报好了。")]);
+        let mut fake = super::sandbox::FakeSandbox::new();
+        run_rounds(&path, &volumes, &mut fake, &model, 6);
+        assert_eq!(
+            model.prompts(),
+            vec!["整理周报", "再写个月报"],
+            "in order, one at a time"
+        );
+        let events = events_of(&app, dm).await;
+        let cards = statuses(&events);
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().all(|c| c["state"] == "done"), "{cards:?}");
+        let card = queue_card(&events, &queue_id);
+        assert_eq!(card["state"], "dequeued");
+        assert_ne!(card["taskId"], first["task"]["id"]);
+        assert_eq!(deliveries(&events).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn removing_a_queued_line_answers_with_its_card_and_refuses_twice() {
+        let path = temp_db();
+        let volumes = temp_volumes();
+        let app = app_on(&path, &volumes);
+        let group = two_bro_group(&app).await;
+        let (_, first) = say_in(&app, &group, "@Ada 写周报").await;
+        let first_task = first["task"]["id"].as_str().unwrap().to_string();
+        let a = say_in(&app, &group, "@Ada 甲").await.1["queueId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = say_in(&app, &group, "@Ada 乙").await.1["queueId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let (status, card) = remove_queued(&app, &a).await;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        assert_eq!(card["type"], "queue");
+        assert_eq!(card["id"], a.as_str());
+        assert_eq!(card["state"], "removed");
+        assert!(card["resolvedAt"].is_string(), "{card}");
+        assert!(
+            card.get("position").is_none() && card.get("taskId").is_none(),
+            "{card}"
+        );
+        assert_eq!(
+            queue_card(&events_of(&app, &group).await, &b)["position"],
+            1
+        );
+
+        let (status, body) = remove_queued(&app, &a).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "queue_item_not_queued");
+        for unknown in ["queue:nope", "nope"] {
+            let (status, body) = remove_queued(&app, unknown).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+            assert_eq!(body["code"], "queue_item_not_found");
+        }
+
+        // The removed line never runs; the one behind it does.
+        finish_task(&path, &first_task);
+        let started = drain_queue(&path);
+        assert_eq!(started.len(), 1);
+        let events = events_of(&app, &group).await;
+        assert_eq!(queue_card(&events, &a)["state"], "removed");
+        assert_eq!(queue_card(&events, &b)["taskId"], started[0].as_str());
+        // Already sent: no longer removable.
+        let (status, body) = remove_queued(&app, &b).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "queue_item_not_queued");
+
+        // Deleting the group drops its queue.
+        let status = call(
+            &app,
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/groups/{group}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .status();
+        assert!(status.is_success());
+        assert_eq!(count(&path, "SELECT COUNT(*) FROM queued_messages"), 0);
+        let (status, _) = remove_queued(&app, &b).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn append_joins_a_busy_bro_task_instead_of_queueing() {
+        let path = temp_db();
+        let volumes = temp_volumes();
+        let app = app_on(&path, &volumes);
+        let group = two_bro_group(&app).await;
+        let (_, first) = say_in(&app, &group, "@Ada 写周报").await;
+        let id = first["task"]["id"].as_str().unwrap().to_string();
+        // Without a name: "append" alone picks the bro.
+        let (status, said) = append_in(&app, &group, "加上上周的数据", &id).await;
+        assert_eq!(status, StatusCode::CREATED, "{said}");
+        assert_eq!(said["appendedToTaskId"], id.as_str());
+        assert_eq!(said["task"]["assigneeBotId"], "b-ada");
+        assert!(said.get("queueId").is_none(), "{said}");
+        assert!(queue_cards(&events_of(&app, &group).await).is_empty());
+        let body: String = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT body FROM follow_ups WHERE task_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(body, "加上上周的数据");
+        let (status, said) = append_in(&app, &group, "加上上周的数据", "no-such-task").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{said}");
+        assert_eq!(said["code"], "append_target_closed");
     }
 
     #[tokio::test]

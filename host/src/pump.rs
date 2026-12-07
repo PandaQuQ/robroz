@@ -252,6 +252,10 @@ fn pump_inner(
         cancel_overdue(db, sandbox, cfg, offload.as_mut(), timeout)?;
     }
 
+    // Queued lines (#227): a bro that became free takes its oldest one.
+    // Before the turns, so a person's waiting line goes ahead of a bro's
+    // turn in a later round.
+    db.with(|conn| crate::queue::drain(conn, &crate::now_rfc3339()))?;
     // Group turns: start the next bro's turn once the earlier ones finished.
     db.with(|conn| crate::turns::advance(conn, Some(cfg.volumes_root), &crate::now_rfc3339()))?;
     let queued = db.with(|conn| load_tasks(conn, "queued"))?;
