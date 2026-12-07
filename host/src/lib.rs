@@ -27,6 +27,7 @@ mod extract;
 mod failure;
 pub(crate) mod follow_ups;
 mod groups;
+mod handoff;
 mod mcp;
 mod mcp_tools;
 mod memories;
@@ -451,6 +452,10 @@ fn router_from(state: AppState) -> Router {
         .route("/api/groups/{id}/tasks", post(create_task))
         .route("/api/groups/{id}/say", post(say::say))
         .route("/api/groups/{id}/events", get(list_events))
+        .route(
+            "/api/groups/{id}/handoffs/{handoff_id}/transcript",
+            get(handoff::transcript_route),
+        )
         .route("/api/groups/{id}/unread", get(unread::group_unread))
         .route("/api/groups/{id}/read", post(unread::mark_read))
         .route("/api/unread", get(unread::list_unread))
@@ -668,6 +673,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     review::migrate(conn)?;
     turns::migrate(conn)?;
     conn.execute_batch(follow_ups::SCHEMA)?;
+    conn.execute_batch(handoff::SCHEMA)?;
     conn.execute_batch(router::SCHEMA)?;
     conn.execute_batch(timeouts::SCHEMA)?;
     groups::migrate(conn)?;
@@ -1436,10 +1442,11 @@ fn group_cards(
     timed.extend(approvals::timed_events(conn, group_id)?);
     timed.extend(approvals::reminder_events(conn, group_id)?);
     timed.extend(proposals::timed_events(conn, group_id)?);
+    timed.extend(handoff::timed_events(conn, group_id)?);
     if let Some(since) = since {
         timed.retain(|item| item.changed_at.as_str() > since);
     }
-    // Choices, approvals, reminders and confirm cards are few; filter here.
+    // Choices, approvals, reminders, confirm and hand-off cards are few; filter here.
     if let Some(ids) = only {
         timed.retain(|item| ids.contains(&item.id));
     }
@@ -8065,6 +8072,95 @@ mod tests {
         // Nothing else opens later.
         run_rounds(&path, &volumes, &mut fake, &model, 3);
         assert_eq!(depths(&path).len(), 4);
+    }
+
+    /// #228: a bro's reply that names another bro hands the work off. The
+    /// chip appears once the named bro speaks, follows its task, and its
+    /// transcript holds the ask and the answer.
+    #[tokio::test]
+    async fn a_bro_naming_another_bro_hands_off_with_a_chip_and_a_transcript() {
+        let path = temp_db();
+        let volumes = temp_volumes();
+        let app = app_on(&path, &volumes);
+        let group = two_bro_group(&app).await;
+        say_in(&app, &group, "讨论一下用哪个数据库").await;
+        let model = TurnModel::new(&[Ok("我投 SQLite。"), Ok("我投 Postgres。")])
+            .with_bro_answers(&["@Bob 单机够用，SQLite 更省事。", "那就 SQLite，我同意。"]);
+        let mut fake = super::sandbox::FakeSandbox::new();
+        run_rounds(&path, &volumes, &mut fake, &model, 12);
+
+        let events = events_of(&app, &group).await;
+        let chips: Vec<&Value> = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "handoff")
+            .collect();
+        assert_eq!(chips.len(), 1, "only Ada's reply names someone: {events}");
+        let chip = chips[0];
+        assert_eq!(chip["via"], "bro");
+        assert_eq!(chip["fromBotId"], "b-ada");
+        assert_eq!(chip["fromBotName"], "Ada");
+        assert_eq!(chip["toBotId"], "b-bob");
+        assert_eq!(chip["toBotName"], "Bob");
+        assert_eq!(chip["brief"], "单机够用，SQLite 更省事。");
+        assert_eq!(chip["state"], "done");
+        assert_eq!(chip["entryCount"], 2);
+        let task = chip["taskId"].as_str().unwrap();
+        assert_eq!(chip["id"], format!("handoff:{task}").as_str());
+        let conn = Connection::open(&path).unwrap();
+        let (bob, parent_bot): (String, String) = conn
+            .query_row(
+                "SELECT t.assignee_bot_id, p.assignee_bot_id FROM tasks t, tasks p
+                 WHERE t.id = ?1 AND p.id = ?2",
+                [task, chip["parentTaskId"].as_str().unwrap()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((bob.as_str(), parent_bot.as_str()), ("b-bob", "b-ada"));
+        assert!(
+            statuses(&events).iter().any(|s| s["taskId"] == task),
+            "Bob's turn spoke, so its status card shows too"
+        );
+
+        let (status, transcript) = read_json(
+            call(
+                &app,
+                get(&format!(
+                    "/api/groups/{group}/handoffs/handoff:{task}/transcript"
+                )),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{transcript}");
+        let entries = transcript["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{transcript}");
+        assert_eq!(entries[0]["role"], "instruction");
+        assert_eq!(entries[0]["botName"], "Ada");
+        assert_eq!(entries[0]["body"], "@Bob 单机够用，SQLite 更省事。");
+        assert_eq!(entries[1]["role"], "reply");
+        assert_eq!(entries[1]["botName"], "Bob");
+        assert_eq!(entries[1]["body"], "那就 SQLite，我同意。");
+        assert_eq!(
+            unread_count(&app, &group).await,
+            unread_count_without_handoffs(&app, &path, &group).await,
+            "hand-offs add no unread"
+        );
+    }
+
+    async fn unread_count(app: &Router, group: &str) -> Value {
+        read_json(call(app, get(&format!("/api/groups/{group}/unread"))).await)
+            .await
+            .1
+    }
+
+    async fn unread_count_without_handoffs(app: &Router, db: &Path, group: &str) -> Value {
+        Connection::open(db)
+            .unwrap()
+            .execute("DELETE FROM handoffs", [])
+            .unwrap();
+        unread_count(app, group).await
     }
 
     /// The default app: the single responder is on.

@@ -36,6 +36,7 @@ pub(crate) const TRACKED_TABLES: &[&str] = &[
     "approvals",
     "memories",
     "skills",
+    "handoffs",
 ];
 
 pub(crate) const SCHEMA: &str = "
@@ -73,7 +74,22 @@ fn trigger_body(table: &str) -> String {
         )
     };
     match table {
-        "messages" | "tasks" | "deliveries" | "choices" => log("NEW.group_id", "NEW.id"),
+        "messages" | "deliveries" | "choices" => log("NEW.group_id", "NEW.id"),
+        // The status card, and the hand-off card (#228) that follows this
+        // task's state.
+        "tasks" => format!(
+            "{}
+             INSERT INTO group_changes (group_id, card_id, at)
+                 SELECT h.group_id, 'handoff:' || NEW.id, {NOW} FROM handoffs h
+                 WHERE h.task_id = NEW.id;",
+            log("NEW.group_id", "NEW.id")
+        ),
+        // The hand-off card (#228), once its receiving task exists.
+        "handoffs" => format!(
+            "INSERT INTO group_changes (group_id, card_id, at)
+                 SELECT NEW.group_id, 'handoff:' || NEW.task_id, {NOW}
+                 WHERE NEW.task_id IS NOT NULL;"
+        ),
         // The card in its group, again where a bro first posted it, the
         // blocked task it holds up (its `waitingFor` reads open cards), and the owner's DM reminder line.
         "approvals" => format!(
