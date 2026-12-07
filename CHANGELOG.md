@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- v0.3 contract types for #226 to #231, additive only and not emitted by the host yet (**contract change, needs Panda's approval and a `contract-v*` tag before clients may read them**): the `approval` event's `status`, `expiredAt` and `expireCause`; the `queue` and `handoff` events and `Said.queueId`; the `/compact` and `/context` replies; the token usage report and its CSV; and `RecordedStep` with `Skill.sourceTaskId` and `Skill.steps`. Existing fields, enum values, routes and the four task states are unchanged. See [docs/api.md](docs/api.md#v03-contract).
+- Per the PM's review of the v0.3 contract: token usage is strictly per user (no `userId` query, no grouping by user; admins included); `superseded` is decided by state; `Say.appendToTaskId` is the explicit "append" marker for follow-ups. Old clients show an expired approval card as "denied"; new clients must display it by `status`.
+
 ### Security
 
 - Stdio MCP servers no longer inherit the host's own `ROBROZ_*` environment variables (`ROBROZ_TOKEN`, `ROBROZ_MODEL_KEY`, `ROBROZ_BRAVE_KEY`, their `*_FILE` forms and the rest). A third-party server previously received the host's API token and model key through the inherited environment. Variables configured on the server itself are still passed and take precedence. No contract change.

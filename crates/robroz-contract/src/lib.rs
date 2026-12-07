@@ -11,10 +11,19 @@ pub mod codes;
 pub mod error_codes;
 /// Deprecated Chinese card copy that used to live in `robroz-card`.
 pub mod legacy;
+/// v0.3 additions (#226 to #231): expired approvals, the message queue,
+/// hand-offs, `/compact` and `/context`, token usage and recorded steps.
+pub mod v03;
 
 pub use card_codes::{ApprovalReasonCode, ProgressCode, ProgressData, ProgressParams};
 pub use codes::{
     split_failure, CardStatusCode, DeliveryBadge, FailureCode, FailureData, FailureParams,
+};
+pub use v03::{
+    ApprovalExpireCause, ApprovalStatus, CompactResult, CompactSkipped, ContextPart,
+    ContextPartKind, ContextReport, HandoffEntry, HandoffRole, HandoffTranscript, HandoffVia,
+    QueuedMessageState, RecordedStep, RecordedStepKind, SaveSkillFromSteps, SlashCommand,
+    TaskSteps, UsageBucket, UsageGroupBy, UsageQuery, UsageReport, UsageRow, UsageTotals,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,8 +135,15 @@ pub struct CreateTask {
 /// `POST /api/groups/{id}/say` body: what the person typed. The host stores
 /// it as a text message and, in a DM or after `@名字`, queues a task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Say {
     pub body: String,
+    /// v0.3 (#227): the person pressed "append" on a running task card, so
+    /// this line joins that task as a follow-up. Absent on an ordinary line,
+    /// which goes to the queue by default when its bro is busy. Old bodies
+    /// without it are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append_to_task_id: Option<String>,
 }
 
 /// `POST /api/groups/{id}/say` reply. `task` is `null` when nobody was asked.
@@ -141,6 +157,12 @@ pub struct Said {
     pub task: Option<Task>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appended_to_task_id: Option<String>,
+    /// v0.3 (#227): the id of the `queue` card (`queue:{messageId}`) when the
+    /// message went to the queue (the default when its bro is busy and the
+    /// line did not carry `appendToTaskId`). Absent otherwise, so old JSON
+    /// is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_id: Option<String>,
 }
 
 /// `@名字 rest` → `(member id, rest)`. `members` is `(id, name)`. The longest
@@ -961,6 +983,14 @@ pub struct Skill {
     /// Absent otherwise, so old JSON is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_id: Option<String>,
+    /// v0.3 (#231): the task whose recorded steps this skill was saved from
+    /// (`POST /api/tasks/{id}/skill`). Absent on every other skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task_id: Option<String>,
+    /// v0.3 (#231): the steps behind `instruction`, in order. Absent on every
+    /// other skill. `instruction` is what the model sees; this is for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<RecordedStep>>,
 }
 
 /// `GET /api/skills` or `GET /api/groups/{id}/skills`, newest `updatedAt` first.
@@ -1551,6 +1581,21 @@ pub enum Event {
         /// Absent when there is no `reason` or from an older host.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason_code: Option<ApprovalReasonCode>,
+        /// v0.3 (#226): the card's state in one word, so a client does not
+        /// derive it from `decision`, `answeredAt` and `reason`. An expired
+        /// card is `expired` here and still `decision: "denied"` with
+        /// `reason` [`APPROVAL_EXPIRED_REASON`], as before. Absent from an
+        /// older host; see [`ApprovalStatus::derive`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ApprovalStatus>,
+        /// v0.3 (#226): when the card expired (RFC 3339). Present exactly
+        /// when `status` is `expired`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expired_at: Option<String>,
+        /// v0.3 (#226): why it expired. Present exactly when `status` is
+        /// `expired`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expire_cause: Option<ApprovalExpireCause>,
     },
     /// Added with memories: a bro proposed something to remember; the person
     /// keeps it (`POST /api/approvals/{id}/approve`) or not (`/deny`), once.
@@ -1605,6 +1650,59 @@ pub enum Event {
         created_at: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answered_at: Option<String>,
+    },
+    /// v0.3 (#227): a message sent to a bro that was busy. `id` is
+    /// `queue:{messageId}`; the message itself is still a `message` event.
+    /// The card is pushed again with the same `id` when `position` changes
+    /// and when it is `dequeued` or `removed`. No unread.
+    #[serde(rename = "queue")]
+    Queue {
+        id: String,
+        bot_id: String,
+        bot_name: String,
+        message_id: String,
+        state: QueuedMessageState,
+        /// 1-based place in this bro's queue, 1 being next. Present only
+        /// while `state` is `queued`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<u32>,
+        /// The task the message started, or the open task it joined as a
+        /// follow-up. Present only once `state` is `dequeued`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
+        created_at: String,
+        updated_at: String,
+        /// When it left the queue (`dequeued` or `removed`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved_at: Option<String>,
+    },
+    /// v0.3 (#228): work passed to another bro. `id` is `handoff:{taskId}`
+    /// (`taskId` is the task the receiving bro runs). Pushed again as `state`
+    /// and `entryCount` change. The conversation behind it is
+    /// `GET /api/groups/{id}/handoffs/{handoffId}/transcript`. No unread.
+    #[serde(rename = "handoff")]
+    Handoff {
+        id: String,
+        via: HandoffVia,
+        /// The bro that passed the work on. Absent when `via` is `router`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_bot_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_bot_name: Option<String>,
+        to_bot_id: String,
+        to_bot_name: String,
+        task_id: String,
+        /// The task that was running when the hand-off happened, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_task_id: Option<String>,
+        /// One line on what was handed over.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<String>,
+        /// The state of `taskId`; the four task states, nothing new.
+        state: TaskState,
+        entry_count: u32,
+        created_at: String,
+        updated_at: String,
     },
 }
 
@@ -1978,6 +2076,9 @@ mod tests {
                 owner_name: None,
                 owner_user_id: None,
                 reason_code: None,
+                status: None,
+                expired_at: None,
+                expire_cause: None,
             },
             serde_json::json!({
                 "type": "approval",
@@ -2024,6 +2125,9 @@ mod tests {
                 owner_name: None,
                 owner_user_id: None,
                 reason_code: None,
+                status: None,
+                expired_at: None,
+                expire_cause: None,
             },
             serde_json::json!({
                 "type": "approval",

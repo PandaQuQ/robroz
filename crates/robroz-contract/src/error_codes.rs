@@ -121,6 +121,47 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
 /// logs only.
 pub const TOO_MANY_STREAMS: &str = "too_many_streams";
 
+/// v0.3 codes (#227 to #231). They sit beside [`TOO_MANY_STREAMS`], not in
+/// [`ERROR_CODES`]: the host sends them with English `error` text for logs
+/// only, and the client renders its own copy from `code`. The existing codes
+/// `group_not_found`, `bot_not_in_group`, `task_not_found`, `bad_slug` and
+/// `slug_taken` are reused where they fit.
+pub mod v03 {
+    /// 404: no queued message with that id in this host (#227).
+    pub const QUEUE_ITEM_NOT_FOUND: &str = "queue_item_not_found";
+    /// 409: the message is no longer `queued` (already sent or removed) (#227).
+    pub const QUEUE_ITEM_NOT_QUEUED: &str = "queue_item_not_queued";
+    /// 409: `Say.appendToTaskId` names a task that is `done` or is not the
+    /// one this bro runs in this group (#227).
+    pub const APPEND_TARGET_CLOSED: &str = "append_target_closed";
+    /// 404: no hand-off with that id in this group (#228).
+    pub const HANDOFF_NOT_FOUND: &str = "handoff_not_found";
+    /// 409: `compact` while the bro has a `queued` or `running` task here (#229).
+    pub const BRO_BUSY: &str = "bro_busy";
+    /// 400: `from` / `to` is not a `YYYY-MM-DD` date, `from` is after `to`, or
+    /// the range is over `USAGE_RANGE_MAX_DAYS` (#230).
+    pub const BAD_USAGE_RANGE: &str = "bad_usage_range";
+    /// 400: `groupBy` is empty, has an unknown name or repeats one (#230).
+    pub const BAD_USAGE_GROUP_BY: &str = "bad_usage_group_by";
+    /// 400: `seqs` is empty or names a step the task does not have (#231).
+    pub const BAD_STEP_SELECTION: &str = "bad_step_selection";
+    /// 409: the task has no recorded steps to save (#231).
+    pub const NO_RECORDED_STEPS: &str = "no_recorded_steps";
+
+    /// Every v0.3 code.
+    pub const ALL: [&str; 9] = [
+        QUEUE_ITEM_NOT_FOUND,
+        QUEUE_ITEM_NOT_QUEUED,
+        APPEND_TARGET_CLOSED,
+        HANDOFF_NOT_FOUND,
+        BRO_BUSY,
+        BAD_USAGE_RANGE,
+        BAD_USAGE_GROUP_BY,
+        BAD_STEP_SELECTION,
+        NO_RECORDED_STEPS,
+    ];
+}
+
 /// The code for a fixed host error text, if it has one.
 pub fn code_for_message(message: &str) -> Option<&'static str> {
     ERROR_CODES
@@ -222,6 +263,21 @@ mod tests {
                 ERROR_CODES.iter().all(|(_, c)| *c != code),
                 "{code} clashes with a host text code"
             );
+        }
+    }
+
+    #[test]
+    fn v03_codes_are_snake_case_unique_and_do_not_clash() {
+        let mut seen = HashSet::new();
+        for code in v03::ALL {
+            assert!(
+                code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+                "{code}"
+            );
+            assert!(seen.insert(code), "{code}");
+            assert!(ERROR_CODES.iter().all(|(_, c)| *c != code), "{code}");
+            assert!(!rejection::ALL.contains(&code), "{code}");
+            assert_ne!(code, TOO_MANY_STREAMS);
         }
     }
 

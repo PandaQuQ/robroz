@@ -102,6 +102,9 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Skill> {
         } else {
             None
         },
+        // v0.3 contract fields (#231); the host does not record steps yet.
+        source_task_id: None,
+        steps: None,
     })
 }
 
@@ -618,6 +621,8 @@ mod tests {
             created_at: "2026-01-01T00:00:00.000Z".into(),
             updated_at: "2026-01-01T00:00:00.000Z".into(),
             confirm_id: None,
+            source_task_id: None,
+            steps: None,
         }
     }
 
