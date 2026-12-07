@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Stdio MCP servers no longer inherit the host's own `ROBROZ_*` environment variables (`ROBROZ_TOKEN`, `ROBROZ_MODEL_KEY`, `ROBROZ_BRAVE_KEY`, their `*_FILE` forms and the rest). A third-party server previously received the host's API token and model key through the inherited environment. Variables configured on the server itself are still passed and take precedence. No contract change.
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
