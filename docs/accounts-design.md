@@ -89,6 +89,7 @@ has no effect today, but it is what accounts must add):
 | `/api/mcp/servers`, `…/{id}`, `…/{id}/test`, `…/{id}/tools`, `…/{id}/approve-command` | No caller check; global catalog | `host/src/mcp.rs:639-850` |
 | `GET/PUT /api/groups/{id}/mcp…` | No caller check | `host/src/mcp.rs:852-931` |
 | `/api/memories`, `/api/skills` | No caller check; `scope=user` means every bro on the host | `host/src/memories.rs:3-10, 36-47` |
+| `POST /api/queue/{id}/remove` | Follow-up (#241, the busy-time queue): no caller check yet, same as `/say`. With accounts on it must check that the caller can see the group, and answer 404 otherwise | `host/src/queue.rs` (#241, not merged yet) |
 | `POST` / `DELETE /api/settings/review-rules…` | No role check; raises a card | `host/src/review/rules.rs:116-157` |
 
 `may_answer` in detail (`host/src/approvals.rs:766-801`): unknown card →
