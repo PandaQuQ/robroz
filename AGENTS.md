@@ -26,6 +26,7 @@ robroz 是单机私有化的多智能体协同，交互是 IM：人在「群」�
    ```sh
    git -c user.name=PandaQuQ -c user.email=105594350+PandaQuQ@users.noreply.github.com commit
    ```
+   邮箱必须一字不差是 `105594350+PandaQuQ@users.noreply.github.com`。GitHub 按邮箱认人，不看名字：早期 8 个提交（`cf8b9eb` 到 `b5ed478`）用了 `panda@users.noreply.github.com`，结果被算到一个不相干的 GitHub 账号 `panda` 头上，出现在贡献者列表里。不要用 `panda@…`、主机名默认邮箱或任何其他邮箱。推送前用 `git log -1 --format='%an <%ae>'` 核对作者。issue 和 PR 一律用 `PandaQuQ` 账号开。
 5. **不 force-push。** 分支落后 `main` 时把 `main` merge 进来，不 rebase 已推送的提交。
 6. **只有顶级GitHub哥合并**，并且要先同步 `main`、CI 全绿。agent 自己不合并 PR。`main` 有 ruleset `main-protection`：只能走 PR，四个检查（`host`、`cla`、`e2e`、`cargo-deny`）必须全绿，禁止 force-push 和删除分支，bypass 列表为空，管理员也绕不过。直接 `git push` 到 `main` 会被拒绝，推送前先跑 `git branch --show-current` 确认不在 `main`。
 7. **不提交密钥。** 不提交 `.env`、`.pem`、`.dev.vars`，也不把任何密钥、令牌写进代码、测试、文档或提交信息。文档里一律用 `<你的密钥>`、`<你的令牌>` 这类占位符。
