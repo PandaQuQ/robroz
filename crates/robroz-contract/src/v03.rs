@@ -2,9 +2,9 @@
 //!
 //! Everything here is additive: no existing field, enum value, route or
 //! status changes, and the four task states stay `queued` / `running` /
-//! `blocked` / `done`. This module only fixes the wire shapes. The host does
-//! not emit or serve any of them yet; each one lands in its own
-//! implementation PR, in the order of the issues.
+//! `blocked` / `done`. This module only fixes the wire shapes. Each one
+//! lands in the host in its own implementation PR, in the order of the
+//! issues; a client must not rely on one until that PR has merged.
 //!
 //! Enums a client reads from the host carry `#[serde(other)] Unknown`, so a
 //! value added later does not fail the whole event. The host must never
@@ -92,7 +92,8 @@ pub enum QueuedMessageState {
     Queued,
     /// Handed to the bro: it started a task or joined an open one.
     Dequeued,
-    /// The person removed it before it went.
+    /// Withdrawn by the sender, or its bro left the group, before it went.
+    /// Both cases use this state; there is no separate one.
     Removed,
     #[serde(other)]
     Unknown,

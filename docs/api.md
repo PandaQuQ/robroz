@@ -1484,14 +1484,14 @@ New event `queue`, `id` is `queue:{messageId}`. The message itself is still a `m
 | Field | Type | Notes |
 | --- | --- | --- |
 | `id` `botId` `botName` `messageId` `createdAt` `updatedAt` | string | Always present. |
-| `state` | `queued` / `dequeued` / `removed` | `queued`: waiting. `dequeued`: handed to the bro, it started a task or joined an open one. `removed`: the person removed it first. This is not a task state. |
+| `state` | `queued` / `dequeued` / `removed` | `queued`: waiting. `dequeued`: handed to the bro, it started a task or joined an open one. `removed`: withdrawn by the sender, or the bro left the group, before it went. There is no other state for either case. This is not a task state. |
 | `position` | integer, 1-based | Present only while `queued`; 1 is next. The card is pushed again when it changes. |
 | `taskId` | string | Present only once `dequeued`: the task it started or joined. |
 | `resolvedAt` | RFC 3339 | Present once `dequeued` or `removed`. |
 
 - **Default is the queue.** A line sent to a bro that is busy goes to the queue. Only when the person presses “append” on the running task card does the line join that task as a follow-up. The host does not guess which one the person means; the person chooses. (This replaces today's behaviour, where such a line is attached to the open task automatically. The change is for the #227 implementation PR, which says so in its own notes.)
-- `POST /api/groups/{id}/say` request `Say` gains the optional `appendToTaskId`: set to the id of the running task when the person pressed “append”. Without it, a line for a busy bro is queued. Old bodies without it are unchanged. If the named task is `done`, or is not the one this bro runs in this group, the answer is 409 `append_target_closed`.
-- `POST /api/groups/{id}/say` reply `Said` gains the optional `queueId` (`queue:{messageId}`), present when the message was queued. Everything else in `Said` is unchanged.
+- `POST /api/groups/{id}/say` request `Say` gains the optional `appendToTaskId`: set to the id of the running task when the person pressed “append”. Without it, a line for a busy bro is queued. Old bodies without it are unchanged. If the named task is `done`, is not visible in this conversation, or is not found, the answer is 409 `append_target_closed`. With `appendToTaskId` the line belongs to the target task's bro. If an `@name` is also present, the target task's bro still wins; the name is ignored for routing.
+- `POST /api/groups/{id}/say` reply `Said` gains the optional `queueId` (`queue:{messageId}`), present when the message was queued. While the message is queued, `Said.task` is `null`; the task appears later on the `queue` card as `taskId` once it is `dequeued`. Everything else in `Said` is unchanged.
 - `POST /api/queue/{id}/remove`: `id` is the `queue:{messageId}` id. 200 with the `queue` event (`state` `removed`). 404 `queue_item_not_found`. 409 `queue_item_not_queued` (already sent or removed).
 
 ### Hand-offs (#228)

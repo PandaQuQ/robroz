@@ -131,8 +131,8 @@ pub mod v03 {
     pub const QUEUE_ITEM_NOT_FOUND: &str = "queue_item_not_found";
     /// 409: the message is no longer `queued` (already sent or removed) (#227).
     pub const QUEUE_ITEM_NOT_QUEUED: &str = "queue_item_not_queued";
-    /// 409: `Say.appendToTaskId` names a task that is `done` or is not the
-    /// one this bro runs in this group (#227).
+    /// 409: `Say.appendToTaskId` names a task that is `done`, is not visible
+    /// in this conversation, or is not found (#227).
     pub const APPEND_TARGET_CLOSED: &str = "append_target_closed";
     /// 404: no hand-off with that id in this group (#228).
     pub const HANDOFF_NOT_FOUND: &str = "handoff_not_found";
