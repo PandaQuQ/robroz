@@ -36,6 +36,7 @@ pub(crate) const TRACKED_TABLES: &[&str] = &[
     "approvals",
     "memories",
     "skills",
+    "queued_messages",
 ];
 
 pub(crate) const SCHEMA: &str = "
@@ -74,6 +75,9 @@ fn trigger_body(table: &str) -> String {
     };
     match table {
         "messages" | "tasks" | "deliveries" | "choices" => log("NEW.group_id", "NEW.id"),
+        // The queue card (#227). Cards behind it get their own row when
+        // their `position` changes (`crate::queue` touches them).
+        "queued_messages" => log("NEW.group_id", "'queue:' || NEW.message_id"),
         // The card in its group, again where a bro first posted it, the
         // blocked task it holds up (its `waitingFor` reads open cards), and the owner's DM reminder line.
         "approvals" => format!(

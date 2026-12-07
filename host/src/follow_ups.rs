@@ -1,7 +1,8 @@
-//! Follow-ups: a person's `/say` to a bro (in its DM, or with a leading
-//! `@name` in a group) when that bro already has a still-open task there
-//! (`queued`, `running` or `blocked`, and not a hidden turn) joins that task
-//! instead of starting a new one.
+//! Follow-ups: a person's `/say` with `appendToTaskId` (they pressed
+//! "append" on a task card) joins that still-open task (`queued`, `running`
+//! or `blocked`, and not a hidden turn) instead of starting a new one. Since
+//! v0.3 (#227) a line without it never joins a task by itself: a line for a
+//! busy bro waits in its queue instead ([`crate::queue`]).
 //!
 //! The message is stored here, not yet in the task's prompt. It reaches the
 //! bro on the task's next model step:
@@ -18,7 +19,7 @@
 //!
 //! A follow-up is never a `resume`: a `blocked` task stays blocked until the
 //! person answers its card.
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS follow_ups (
@@ -31,24 +32,6 @@ CREATE TABLE IF NOT EXISTS follow_ups (
 );
 CREATE INDEX IF NOT EXISTS follow_ups_waiting ON follow_ups (task_id) WHERE folded = 0;
 ";
-
-/// The still-open task a follow-up to `bot_id` in `group_id` joins: the
-/// newest visible `queued` / `running` / `blocked` one. `(id, prompt, state)`.
-pub(crate) fn open_task(
-    conn: &Connection,
-    group_id: &str,
-    bot_id: &str,
-) -> rusqlite::Result<Option<(String, String, String)>> {
-    conn.query_row(
-        "SELECT id, prompt, state FROM tasks
-         WHERE group_id = ?1 AND assignee_bot_id = ?2 AND turn_hidden = 0
-           AND state IN ('queued', 'running', 'blocked')
-         ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        params![group_id, bot_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .optional()
-}
 
 /// Store `body` (the message without its `@name`) as waiting for `task_id`.
 pub(crate) fn attach(

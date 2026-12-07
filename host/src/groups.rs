@@ -351,6 +351,7 @@ pub(crate) fn delete_rows(conn: &Connection, id: &str, name: &str) -> rusqlite::
     }
     for table in [
         "turns",
+        "queued_messages",
         "messages",
         "deliveries",
         "tasks",

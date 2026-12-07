@@ -3,9 +3,11 @@
 //! in a DM, its bro; in a group, the member named by a leading `@名字`, and
 //! then every member gets one turn in order (see [`crate::turns`]). A group
 //! message that names nobody goes to one picked bro instead
-//! ([`crate::responder`]). When
-//! that bro (DM or `@名字`) still has an open task there, the message joins
-//! that task instead (see [`crate::follow_ups`]).
+//! ([`crate::responder`]). When that bro is busy there (a `queued` or
+//! `running` task), the message waits in its queue ([`crate::queue`]) and
+//! starts its task when the bro is free. Only `Say.appendToTaskId` (the
+//! person pressed "append" on a task card) makes it join that open task
+//! instead (see [`crate::follow_ups`]).
 //! `/messages` and `/tasks` stay as they are.
 
 use crate::extract::Json;
@@ -14,7 +16,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use robroz_contract::{route_mention, Message, MessageKind, Said, Say, Task, TaskState};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::responder::{self, Decision, Plan};
 use crate::{bros, db_error, error_response, group_exists, lock_db, new_id, now_rfc3339, AppState};
@@ -122,17 +124,31 @@ pub(crate) async fn say(
             robroz_contract::host_text::NEED_TEXT,
         );
     }
-    let picked = match pick_responder(&state, &group_id, &text).await {
-        Ok(picked) => picked,
-        Err(err) => return db_error(err),
+    // Pressing "append" names the task, so no bro needs picking.
+    let picked = match input.append_to_task_id {
+        Some(_) => None,
+        None => match pick_responder(&state, &group_id, &text).await {
+            Ok(picked) => picked,
+            Err(err) => return db_error(err),
+        },
     };
     let mut conn = lock_db(&state);
     let result = (|| {
         let tx = conn.transaction()?;
         if !group_exists(&tx, &group_id)? {
-            return Ok(None);
+            return Ok(Outcome::NoGroup);
         }
         let now = now_rfc3339();
+        let (routed, in_group, single) = assignee(&tx, &group_id, &text, picked.as_ref())?;
+        // "Append": the named task must be open, here, and (with `@名字`)
+        // that bro's. Checked before anything is stored.
+        let append = match input.append_to_task_id.as_deref() {
+            Some(task_id) => match append_target(&tx, &group_id, task_id, routed.as_ref())? {
+                Some(target) => Some(target),
+                None => return Ok(Outcome::AppendClosed),
+            },
+            None => None,
+        };
         let message = Message {
             id: new_id(),
             kind: MessageKind::Text,
@@ -153,28 +169,50 @@ pub(crate) async fn say(
                 user.0
             ],
         )?;
-        let (routed, in_group, single) = assignee(&tx, &group_id, &text, picked.as_ref())?;
-        // A follow-up: the bro's still-open task here (the DM's bro, or the
-        // `@名字` bro in a group).
-        let open = match &routed {
-            Some((bot, _)) => crate::follow_ups::open_task(&tx, &group_id, bot)?,
-            None => None,
-        };
         let mut appended_to_task_id = None;
-        let task = match routed {
-            None => None,
-            Some((bot, prompt)) if open.is_some() => {
-                let (id, task_prompt, state) = open.expect("checked");
-                crate::follow_ups::attach(&tx, &id, &message.id, &prompt, &now)?;
-                appended_to_task_id = Some(id.clone());
+        let mut queue_id = None;
+        // Whether the round names its first bro with `@名字` (all members
+        // follow) or is the single responder's (that bro only).
+        let mut mention_round = !single;
+        let task = match (append, routed) {
+            (Some(target), routed) => {
+                // A follow-up to the task the person pressed "append" on.
+                let prompt = match routed {
+                    Some((_, prompt)) => prompt,
+                    None => {
+                        mention_round = false;
+                        text.clone()
+                    }
+                };
+                crate::follow_ups::attach(&tx, &target.id, &message.id, &prompt, &now)?;
+                appended_to_task_id = Some(target.id.clone());
                 Some(Task {
-                    id,
-                    assignee_bot_id: bot,
-                    prompt: task_prompt,
-                    state: TaskState::parse(&state).unwrap_or(TaskState::Queued),
+                    id: target.id,
+                    assignee_bot_id: target.bot_id,
+                    prompt: target.prompt,
+                    state: target.state,
                 })
             }
-            Some((bot, prompt)) => {
+            (None, None) => None,
+            (None, Some((bot, prompt))) if crate::queue::must_wait(&tx, &group_id, &bot)? => {
+                // Busy: wait in this bro's queue. The round opens when the
+                // line leaves it (see `crate::queue::drain`).
+                queue_id = Some(crate::queue::enqueue(
+                    &tx,
+                    &crate::queue::Line {
+                        message_id: &message.id,
+                        group_id: &group_id,
+                        bot_id: &bot,
+                        prompt: &prompt,
+                        body: &text,
+                        in_group,
+                        single,
+                    },
+                    &now,
+                )?);
+                None
+            }
+            (None, Some((bot, prompt))) => {
                 let task = Task {
                     id: new_id(),
                     assignee_bot_id: bot,
@@ -189,12 +227,12 @@ pub(crate) async fn say(
                 Some(task)
             }
         };
-        if in_group {
+        if in_group && queue_id.is_none() {
             let mentioned = task
                 .as_ref()
                 .map(|t| (t.assignee_bot_id.as_str(), t.id.as_str()));
             match mentioned {
-                Some(started) if single => crate::turns::open_single_round(
+                Some(started) if !mention_round => crate::turns::open_single_round(
                     &tx,
                     &group_id,
                     &message.id,
@@ -215,21 +253,76 @@ pub(crate) async fn say(
             }
         }
         tx.commit()?;
-        Ok(Some(Said {
+        Ok(Outcome::Said(Box::new(Said {
             message,
             task,
             appended_to_task_id,
-            // v0.3 contract field (#227); the host does not queue yet.
-            queue_id: None,
-        }))
+            queue_id,
+        })))
     })();
     drop(conn);
     match result {
-        Ok(None) => error_response(
+        Ok(Outcome::NoGroup) => error_response(
             StatusCode::NOT_FOUND,
             robroz_contract::host_text::GROUP_NOT_FOUND,
         ),
-        Ok(Some(said)) => (StatusCode::CREATED, Json(said)).into_response(),
+        Ok(Outcome::AppendClosed) => (
+            StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({
+                "error": "the task to append to is done or is not this bro's task here",
+                "code": robroz_contract::error_codes::v03::APPEND_TARGET_CLOSED,
+            })),
+        )
+            .into_response(),
+        Ok(Outcome::Said(said)) => (StatusCode::CREATED, Json(said)).into_response(),
         Err(err) => db_error(err),
     }
+}
+
+enum Outcome {
+    NoGroup,
+    AppendClosed,
+    Said(Box<Said>),
+}
+
+/// The open task a line with `appendToTaskId` joins.
+struct AppendTarget {
+    id: String,
+    bot_id: String,
+    prompt: String,
+    state: TaskState,
+}
+
+/// `task_id` when a line may join it: a visible task of this group that is
+/// not `done` and, when the line names a bro with `@名字`, that bro's.
+/// `None` means 409 `append_target_closed`.
+fn append_target(
+    conn: &Connection,
+    group_id: &str,
+    task_id: &str,
+    routed: Option<&(String, String)>,
+) -> rusqlite::Result<Option<AppendTarget>> {
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT assignee_bot_id, prompt, state FROM tasks
+             WHERE id = ?1 AND group_id = ?2 AND turn_hidden = 0",
+            params![task_id, group_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((bot_id, prompt, state)) = row else {
+        return Ok(None);
+    };
+    let Some(state) = TaskState::parse(&state).filter(|s| *s != TaskState::Done) else {
+        return Ok(None);
+    };
+    if routed.is_some_and(|(bot, _)| *bot != bot_id) {
+        return Ok(None);
+    }
+    Ok(Some(AppendTarget {
+        id: task_id.to_string(),
+        bot_id,
+        prompt,
+        state,
+    }))
 }

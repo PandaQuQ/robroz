@@ -208,7 +208,7 @@ The fixed host texts and their codes (`robroz_contract::error_codes`). A code is
 | GET | `/api/groups/{id}/mcp/{serverId}` | One server in a group | `host/src/mcp.rs:get_group_mcp` |
 | PUT | `/api/groups/{id}/mcp/{serverId}` | Enable in a group | `host/src/mcp.rs:enable_group_mcp` |
 | DELETE | `/api/groups/{id}/mcp/{serverId}` | Disable in a group | `host/src/mcp.rs:disable_group_mcp` |
-| POST | `/api/queue/{id}/remove` | Remove a queued message (v0.3, contract only) | not implemented yet |
+| POST | `/api/queue/{id}/remove` | Remove a queued message (v0.3, #227) | `host/src/queue.rs:remove_route` |
 | GET | `/api/groups/{id}/handoffs/{handoffId}/transcript` | Read a hand-off conversation (v0.3, contract only) | not implemented yet |
 | POST | `/api/groups/{id}/bros/{botId}/compact` | Compact a bro's context (v0.3, contract only) | not implemented yet |
 | GET | `/api/groups/{id}/bros/{botId}/context` | Show what is in a bro's context (v0.3, contract only) | not implemented yet |
@@ -428,7 +428,7 @@ Whether a task is dispatched (`robroz_contract::route_mention`):
 - In a group: a task is dispatched only when the line starts with `@name` or `＠name`, the name is a (global) name of a group member, and the name is followed by whitespace or the end of the line. When more than one name matches, the longest wins (`@bro 2 …` goes to `bro 2`). The prompt is the text after `@name`, trimmed; if that is empty, no task is dispatched.
 - A group line that names nobody goes to **one** bro picked by the host, and that bro's task is returned in `Said.task` (see "Single responder" below). With `ROBROZ_SINGLE_RESPONDER=0` no task is dispatched directly and a group runs a turn for every member (see below).
 
-**Single responder** (`host/src/responder.rs`, on by default; `ROBROZ_SINGLE_RESPONDER=0` turns it off): a group `/say` whose line does not start with a matching `@name` goes to exactly one bro, which is treated like an `@name` bro: its status card is visible at once, the prompt is the whole line, `Said.task` is its task, and no other bro gets a turn. If that bro already has an open task the line is a follow-up (`Said.appendedToTaskId` is set). The bro is picked by the first rule that applies:
+**Single responder** (`host/src/responder.rs`, on by default; `ROBROZ_SINGLE_RESPONDER=0` turns it off): a group `/say` whose line does not start with a matching `@name` goes to exactly one bro, which is treated like an `@name` bro: its status card is visible at once, the prompt is the whole line, `Said.task` is its task, and no other bro gets a turn. If that bro is busy the line waits in its queue (see [Busy-time queue](#busy-time-queue-227)); it is a follow-up only with `appendToTaskId`. The bro is picked by the first rule that applies:
 
 1. **Follow-up:** exactly one bro is waiting on the person here (it has a visible `queued` / `running` / `blocked` task, or an unanswered choice card). If several are waiting, the rules below pick among them only.
 2. **Only bro:** the group has one bro.
@@ -456,9 +456,19 @@ The choice is logged as ids and the rule only (`responder: group <id> bro <id> b
 - Turns for two messages run independently and do not wait for each other. If a bro is no longer in the group when its turn comes, it is skipped.
 - If, when a bro's turn comes, it already has another task in this group that is `queued` / `running` (its own, or from another turn), this turn waits until that task leaves `queued` / `running` (`done` or `blocked`) before a new one is created, so the same bro does not run two tasks on the group's queue at once. Bros behind it stay behind it.
 
-**Follow-ups** (`host/src/follow_ups.rs`): a line in a DM, or a line in a group that names a bro with `@name`, is attached to that bro's newest still-open task in this group (or DM) — `queued` / `running` / `blocked`, not counting hidden turn tasks — instead of starting a new task or a new status card.
+<a id="busy-time-queue-227"></a>**Busy-time queue** (`host/src/queue.rs`, v0.3 #227): a line for a bro (the DM's bro, the `@name` bro, or the single responder's pick) while that bro is **busy** in this group or DM — it has a `queued` or `running` task there, a hidden turn included; `blocked` is not busy — does not start a task and does not join the open one. It waits in that bro's queue for this conversation:
 
-- Only these count as a follow-up: that bro in a DM, the bro named with a leading `@name` in a group, or (single responder, rule 1) the one bro waiting on the person, when that bro itself has an open task here. A group message with no name that the single responder sends elsewhere, or one that names a different bro, does not. A `done` task is not open, so a new task is created as usual.
+- `Said.task` is `null` and `Said.queueId` is `queue:{messageId}`. The message is stored as usual. A `queue` card (see [Queued messages](#queued-messages-227)) shows it with `position` (1 is next). No round opens yet, so the other bros of a group do not take turns on it yet.
+- A line that arrives while earlier lines still wait goes behind them even if the bro is free by then, so lines always leave in the order they were typed. Each bro's queue is its own: a line for Bob does not wait behind Ada's.
+- At the start of every pump pass the host takes, for each `(conversation, bro)` whose bro is no longer busy, the oldest waiting line: it creates its task (the prompt is the line, with `@name` stripped as usual), the card becomes `dequeued` with `taskId` and `resolvedAt`, and in a group the round the line would have opened at `/say` time opens now (the `@name` bro first, then the others; or only the single responder's bro). The cards behind it are pushed again with their new `position`.
+- `POST /api/queue/{id}/remove` takes a waiting line out (`removed`); the message stays. A bro that left the group before its line went has its waiting lines `removed`. Deleting the group deletes its queue.
+- The queue is stored in SQLite (`queued_messages`), so it survives a restart. `/say`, the remove route and the pump all change it under the one database lock, each in a transaction.
+- **Changed in v0.3:** before #227 such a line joined the bro's open task automatically. Now only `appendToTaskId` does that (below).
+
+**Follow-ups** (`host/src/follow_ups.rs`): a line whose `Say` carries `appendToTaskId` (the person pressed “append” on a task card) is attached to that task instead of starting a new task or a new status card, whether or not the bro is busy.
+
+- The task must be a visible task of this group (or DM) that is not `done` (`queued` / `running` / `blocked`). If the line starts with `@name`, the name must be that task's bro, and the prompt is the text after it; otherwise the whole line is the follow-up. Anything else is 409 `append_target_closed`, and nothing is stored. The single responder is not asked: the task names the bro.
+- A line without `appendToTaskId` is never a follow-up (see the queue above).
 - The follow-up text (after `@name` is stripped) is seen on this task's **next** step:
   - `queued`: `Follow-up:` and the text are appended to the prompt of the step about to run.
   - `running`: the current step finishes and delivers as usual. If it writes a result, the same task returns to `queued` for another step: the prompt includes the previous reply (with `robroz-` lines stripped) and the follow-up. So one status card can have two delivery cards.
@@ -469,10 +479,11 @@ The choice is logged as ids and the rule only (`responder: group <id> bro <id> b
 
 Returns:
 
-- 201 `Said` `{"message":Message,"task":Task|null,"appendedToTaskId"?:string}`. `task` is only the named task; tasks for the other turns are not returned here. On a follow-up, `task` is the task it was attached to (`state` is its current state, `prompt` is its original prompt), and `appendedToTaskId` is set (that task's id); the field is omitted when it is not a follow-up.
+- 201 `Said` `{"message":Message,"task":Task|null,"appendedToTaskId"?:string,"queueId"?:string}`. `task` is only the named task; tasks for the other turns are not returned here. On a follow-up, `task` is the task it was attached to (`state` is its current state, `prompt` is its original prompt), and `appendedToTaskId` is set (that task's id); the field is omitted when it is not a follow-up. When the line waits in the bro's queue, `task` is `null` and `queueId` is set; omitted otherwise.
 
 - 400 「请填写内容」: blank.
 - 404 「群不存在」.
+- 409 `append_target_closed`: `appendToTaskId` names a task that is `done`, hidden, in another conversation, or (with `@name`) another bro's.
 
 ```sh
 curl -s -X POST $B/api/groups/<groupId>/say -H 'content-type: application/json' \
@@ -602,7 +613,7 @@ curl -s "$B/api/groups/<groupId>/events?since=2026-11-21T02:35:00Z"
 | `choice` | `id` `botId` `botName` `prompt` `options` `multi` `choice` `createdAt` `answeredAt` `answeredBy` | — | A choice card. `options` is `[{"id","label","primary"}]`. `choice` is `null` until answered, then an array of selected `id`s. |
 | `approval` | `id` `botId` `botName` `action` `summary` `path` `decision` `createdAt` `answeredAt` `answeredBy` | `taskId` `mcpServer` `mcpTool` `reason` `expiresAt` `ownerUserId` `ownerName` `reasonCode` `status` `expiredAt` `expireCause` | An approval card. `action` is `delete` / `send` / `spend` / `call` / `rule_add` / `rule_delete` (the last two are Allow-rule confirm cards, and `summary` is the rule text). An unknown value is parsed as a generic card; the whole event does not fail. `decision` is `approved` / `denied` or `null`. A card the host issues for a task has `taskId`. A write-tool MCP card has `mcpServer` and `mcpTool`; without those keys it is some other approval card. `reason` is why it was blocked or already settled; on expiry it is the contract constant `APPROVAL_EXPIRED_REASON` (「审批已过期」, Approval expired). `expiresAt` is the expiry time (RFC 3339, same format as `createdAt`). Both are optional and omitted when absent, so older JSON is unchanged. The host fills `expiresAt` on task approval cards, MCP tool approval cards, bro-issued approval cards and Allow-rule confirm cards. A card blocked by auto-review has `reason` (one sentence from the review model). Confirm cards (`confirm`) and a takeover do not expire. `ownerUserId` / `ownerName` (v0.2) are the bro's owner, the only user who may answer the card; omitted on Allow-rule confirm cards (an admin answers those). `reasonCode` is the code form of `reason`, see [Auto-review and expiry](#auto-review-and-expiry). |
 | `approval_reminder` | `id` `approvalId` `groupId` `groupName` `botId` `botName` `ownerUserId` `ownerName` `state` `createdAt` | `answeredAt` | v0.2. Only in the owner's DM with that bro, for an approval card that sits in another group. `id` is `reminder:{approvalId}`. It has no buttons: the client opens `groupId` to answer. `state` is `waiting` / `approved` / `denied` / `expired`; it is pushed again with the same `id` when the card is answered or expires (`answeredAt` set). Counts as unread in the DM. Older clients skip it as an unknown `type`. |
-| `queue` | `id` `botId` `botName` `messageId` `state` `createdAt` `updatedAt` | `position` `taskId` `resolvedAt` | v0.3 (#227, contract only: the host does not send it yet). A message sent to a busy bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
+| `queue` | `id` `botId` `botName` `messageId` `state` `createdAt` `updatedAt` | `position` `taskId` `resolvedAt` | v0.3 (#227). A message sent to a busy bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
 | `handoff` | `id` `via` `toBotId` `toBotName` `taskId` `state` `entryCount` `createdAt` `updatedAt` | `fromBotId` `fromBotName` `parentTaskId` `brief` | v0.3 (#228, contract only). Work passed to another bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
 | `confirm` | `id` `botId` `botName` `subject` `taskId` `decision` `createdAt` `answeredAt` `answeredBy` | memory: `memoryId` `kind` `text` `scope`; skill: `slug` `title` `instruction` `scope` | A confirm card; `subject` is `memory` or `skill`. The body is how that memory or skill looks **now**. |
 
@@ -1455,7 +1466,7 @@ Behaviour is in [search-and-mcp.md](search-and-mcp.md#模型怎么调用) and [p
 
 ## v0.3 contract
 
-Issues #226 to #231. This section fixes the wire shapes only (`robroz_contract::v03`, plus a few optional fields on existing types). **Additive only**: no existing field, enum value, route or status changes, the four task states stay `queued` / `running` / `blocked` / `done`, and a client or host that does not know any of this keeps working. **The host does not emit or serve any of it yet**; each item gets its own implementation PR in the order #227, #226, #228, #229, #230, #231, and a client must not depend on a field until the host PR for it has merged and the contract tag exists. The new routes are marked "contract only" in the [endpoint list](#endpoint-list).
+Issues #226 to #231. This section fixes the wire shapes only (`robroz_contract::v03`, plus a few optional fields on existing types). **Additive only**: no existing field, enum value, route or status changes, the four task states stay `queued` / `running` / `blocked` / `done`, and a client or host that does not know any of this keeps working. **The host serves #227 (the queue, since its implementation PR); the rest it does not emit or serve yet**; each item gets its own implementation PR in the order #227, #226, #228, #229, #230, #231, and a client must not depend on a field until the host PR for it has merged and the contract tag exists. The new routes are marked "contract only" in the [endpoint list](#endpoint-list).
 
 Rules that hold for all of them:
 
@@ -1493,6 +1504,7 @@ New event `queue`, `id` is `queue:{messageId}`. The message itself is still a `m
 - `POST /api/groups/{id}/say` request `Say` gains the optional `appendToTaskId`: set to the id of the running task when the person pressed “append”. Without it, a line for a busy bro is queued. Old bodies without it are unchanged. If the named task is `done`, or is not the one this bro runs in this group, the answer is 409 `append_target_closed`.
 - `POST /api/groups/{id}/say` reply `Said` gains the optional `queueId` (`queue:{messageId}`), present when the message was queued. Everything else in `Said` is unchanged.
 - `POST /api/queue/{id}/remove`: `id` is the `queue:{messageId}` id. 200 with the `queue` event (`state` `removed`). 404 `queue_item_not_found`. 409 `queue_item_not_queued` (already sent or removed).
+- Host behaviour (busy, order, when a line leaves the queue): see [Busy-time queue](#busy-time-queue-227).
 
 ### Hand-offs (#228)
 
