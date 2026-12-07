@@ -111,6 +111,7 @@ cargo run -p robroz-host
 | [docs/permissions.md](docs/permissions.md) | 三级权限、审批、接管、`failure` |
 | [docs/design/auto-review.md](docs/design/auto-review.md) | 自动审核设计和放行规则 |
 | [docs/memory-and-skills.md](docs/memory-and-skills.md) | 记忆、技能、确认卡 |
+| [docs/persistence.md](docs/persistence.md)、[docs/zh-CN/persistence.md](docs/zh-CN/persistence.md) | 数据存在哪里，重启、删群后哪些还在，备份和回滚 |
 | [docs/search-and-mcp.md](docs/search-and-mcp.md) | 联网搜索和 MCP |
 | [client.md](https://github.com/PandaQuQ/robroz-client/blob/main/docs/client.md) | 客户端界面行为，在客户端仓库 |
 | [docs/architecture.md](docs/architecture.md) | 各部分分工、容器、外观层 |
