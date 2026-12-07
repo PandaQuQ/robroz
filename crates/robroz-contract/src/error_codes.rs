@@ -131,6 +131,9 @@ pub mod v03 {
     pub const QUEUE_ITEM_NOT_FOUND: &str = "queue_item_not_found";
     /// 409: the message is no longer `queued` (already sent or removed) (#227).
     pub const QUEUE_ITEM_NOT_QUEUED: &str = "queue_item_not_queued";
+    /// 409: `Say.appendToTaskId` names a task that is `done` or is not the
+    /// one this bro runs in this group (#227).
+    pub const APPEND_TARGET_CLOSED: &str = "append_target_closed";
     /// 404: no hand-off with that id in this group (#228).
     pub const HANDOFF_NOT_FOUND: &str = "handoff_not_found";
     /// 409: `compact` while the bro has a `queued` or `running` task here (#229).
@@ -140,8 +143,6 @@ pub mod v03 {
     pub const BAD_USAGE_RANGE: &str = "bad_usage_range";
     /// 400: `groupBy` is empty, has an unknown name or repeats one (#230).
     pub const BAD_USAGE_GROUP_BY: &str = "bad_usage_group_by";
-    /// 403: a non-admin asked for another user's usage (#230).
-    pub const USAGE_FORBIDDEN: &str = "usage_forbidden";
     /// 400: `seqs` is empty or names a step the task does not have (#231).
     pub const BAD_STEP_SELECTION: &str = "bad_step_selection";
     /// 409: the task has no recorded steps to save (#231).
@@ -151,11 +152,11 @@ pub mod v03 {
     pub const ALL: [&str; 9] = [
         QUEUE_ITEM_NOT_FOUND,
         QUEUE_ITEM_NOT_QUEUED,
+        APPEND_TARGET_CLOSED,
         HANDOFF_NOT_FOUND,
         BRO_BUSY,
         BAD_USAGE_RANGE,
         BAD_USAGE_GROUP_BY,
-        USAGE_FORBIDDEN,
         BAD_STEP_SELECTION,
         NO_RECORDED_STEPS,
     ];

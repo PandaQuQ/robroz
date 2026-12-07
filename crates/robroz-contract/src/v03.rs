@@ -274,7 +274,6 @@ pub enum UsageBucket {
 pub enum UsageGroupBy {
     Bro,
     Model,
-    User,
 }
 
 impl UsageGroupBy {
@@ -282,16 +281,16 @@ impl UsageGroupBy {
         match self {
             Self::Bro => "bro",
             Self::Model => "model",
-            Self::User => "user",
         }
     }
 
-    /// The `groupBy` query value: `bro`, `model`, `user`, or a comma list of
-    /// them. `None` for an empty list, an unknown name or a repeated name.
+    /// The `groupBy` query value: `bro`, `model`, or both as a comma list.
+    /// `None` for an empty list, an unknown name (including `user`) or a
+    /// repeated name.
     pub fn parse_list(raw: &str) -> Option<Vec<Self>> {
         let mut out: Vec<Self> = Vec::new();
         for part in raw.split(',') {
-            let one = [Self::Bro, Self::Model, Self::User]
+            let one = [Self::Bro, Self::Model]
                 .into_iter()
                 .find(|g| g.as_str() == part.trim())?;
             if out.contains(&one) {
@@ -304,6 +303,10 @@ impl UsageGroupBy {
 }
 
 /// Query of `GET /api/usage` and `GET /api/usage/csv`.
+///
+/// There is no user filter: every caller, an admin included, gets only
+/// their own usage (multi-user isolation), so a `userId` parameter does not
+/// exist.
 ///
 /// `from` and `to` are UTC dates (`YYYY-MM-DD`), both inclusive, at most
 /// [`USAGE_RANGE_MAX_DAYS`] apart. `bucket` defaults to `day`, `groupBy`
@@ -322,9 +325,6 @@ pub struct UsageQuery {
     pub bot_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// Only an admin may filter by another user.
-    #[serde(default)]
-    pub user_id: Option<String>,
 }
 
 /// Longest `from`..`to` range, in days.
@@ -343,10 +343,6 @@ pub struct UsageRow {
     pub bot_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_name: Option<String>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
@@ -367,8 +363,8 @@ pub struct UsageTotals {
 }
 
 /// `GET /api/usage` reply. Rows are ordered by `periodStart`, then by the
-/// dimensions in `groupBy` order. A bro or user that no longer exists keeps
-/// its id and last known name.
+/// dimensions in `groupBy` order. It holds only the caller's own usage.
+/// A bro that no longer exists keeps its id and last known name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageReport {
@@ -382,7 +378,7 @@ pub struct UsageReport {
 
 /// First line of every usage CSV. The columns are fixed whatever `groupBy`
 /// is; a dimension that was not requested is an empty cell.
-pub const USAGE_CSV_HEADER: &str = "period_start,bot_id,bot_name,model,user_id,user_name,\
+pub const USAGE_CSV_HEADER: &str = "period_start,bot_id,bot_name,model,\
 input_tokens,output_tokens,total_tokens,calls,estimated";
 
 fn csv_cell(out: &mut String, raw: &str) {
@@ -413,13 +409,7 @@ impl UsageReport {
         out.push('\n');
         for row in &self.rows {
             csv_cell(&mut out, &row.period_start);
-            for text in [
-                &row.bot_id,
-                &row.bot_name,
-                &row.model,
-                &row.user_id,
-                &row.user_name,
-            ] {
+            for text in [&row.bot_id, &row.bot_name, &row.model] {
                 out.push(',');
                 csv_cell(&mut out, text.as_deref().unwrap_or(""));
             }
@@ -823,8 +813,6 @@ mod tests {
                 bot_id: Some("bot-ada".into()),
                 bot_name: Some("Ada".into()),
                 model: Some("gpt-x".into()),
-                user_id: None,
-                user_name: None,
                 input_tokens: 1200,
                 output_tokens: 300,
                 total_tokens: 1500,
@@ -864,19 +852,23 @@ mod tests {
         assert_eq!(q.bucket, None);
         assert_eq!(q.group_by, None);
         let q: UsageQuery = serde_json::from_value(
-            json!({"from": "a", "to": "b", "bucket": "week", "groupBy": "bro,model", "userId": "u1"}),
+            json!({"from": "a", "to": "b", "bucket": "week", "groupBy": "bro,model"}),
         )
         .unwrap();
+        // There is no user filter: a `userId` key is an unknown field and is ignored.
+        let ignored: UsageQuery =
+            serde_json::from_value(json!({"from": "a", "to": "b", "userId": "someone-else"}))
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&ignored).unwrap(),
+            json!({"from": "a", "to": "b", "bucket": null, "groupBy": null, "botId": null, "model": null})
+        );
         assert_eq!(q.bucket, Some(UsageBucket::Week));
         assert_eq!(
             UsageGroupBy::parse_list("bro, model"),
             Some(vec![UsageGroupBy::Bro, UsageGroupBy::Model])
         );
-        assert_eq!(
-            UsageGroupBy::parse_list("user"),
-            Some(vec![UsageGroupBy::User])
-        );
-        for bad in ["", "bro,bro", "bro,", "team"] {
+        for bad in ["", "bro,bro", "bro,", "team", "user", "bro,user"] {
             assert_eq!(UsageGroupBy::parse_list(bad), None, "{bad:?}");
         }
     }
@@ -889,13 +881,13 @@ mod tests {
         assert_eq!(lines.next(), Some(USAGE_CSV_HEADER));
         assert_eq!(
             lines.next(),
-            Some("2026-12-01,bot-ada,Ada,gpt-x,,,1200,300,1500,4,false")
+            Some("2026-12-01,bot-ada,Ada,gpt-x,1200,300,1500,4,false")
         );
         assert_eq!(lines.next(), None);
-        assert_eq!(USAGE_CSV_HEADER.split(',').count(), 11);
+        assert_eq!(USAGE_CSV_HEADER.split(',').count(), 9);
 
         report.rows[0].bot_name = Some("=HYPERLINK(\"x\")".into());
-        report.rows[0].user_name = Some("Lee, \"Sam\"".into());
+        report.rows[0].model = Some("Lee, \"Sam\"".into());
         let line = report.to_csv().lines().nth(1).unwrap().to_string();
         assert!(line.contains(",\"'=HYPERLINK(\"\"x\"\")\","), "{line}");
         assert!(line.contains(",\"Lee, \"\"Sam\"\"\","), "{line}");
@@ -1043,5 +1035,21 @@ mod tests {
         }
         assert_eq!(TaskState::parse("expired"), None);
         assert_eq!(TaskState::parse("queue"), None);
+    }
+
+    #[test]
+    fn say_append_marker_is_optional() {
+        use crate::Say;
+        let old: Say = serde_json::from_value(json!({"body": "hello"})).unwrap();
+        assert_eq!(old.append_to_task_id, None);
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            json!({"body": "hello"}),
+            "old body stays unchanged"
+        );
+        let append: Say =
+            serde_json::from_value(json!({"body": "and check the logs", "appendToTaskId": "t1"}))
+                .unwrap();
+        assert_eq!(append.append_to_task_id.as_deref(), Some("t1"));
     }
 }

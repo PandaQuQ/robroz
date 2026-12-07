@@ -1469,9 +1469,11 @@ Optional fields on the `approval` event:
 | --- | --- | --- |
 | `status` | `pending` / `approved` / `denied` / `expired` | The card's state in one word. A host that writes it writes it on every approval card. Without it (an older host) a client uses `ApprovalStatus::derive(decision, reason)`: a denial whose `reason` is `APPROVAL_EXPIRED_REASON` is `expired`. |
 | `expiredAt` | RFC 3339 | When it expired. Present exactly when `status` is `expired`. |
-| `expireCause` | `timeout` / `superseded` | `timeout`: `expiresAt` passed (the only cause before v0.3). `superseded`: the conversation moved on and nothing is waiting on the card. Present exactly when `status` is `expired`. |
+| `expireCause` | `timeout` / `superseded` | `timeout`: `expiresAt` passed (the only cause before v0.3). `superseded`: decided by state, not by how many messages came after: the linked task ended, or a newer approval card for the same action was issued. Present exactly when `status` is `expired`. |
 
-An expired card keeps what it has today: `decision: "denied"`, `reason` `APPROVAL_EXPIRED_REASON`, `reasonCode` `expired`, and a later `approve` / `deny` is 403 `approval_forbidden` with `reason` `expired`. That is why a client that does not know `status` still shows an expired card. A card a routine or an open group conversation still waits on is not closed as `superseded`; confirm cards and takeovers still do not expire. The `approval_reminder` line already has `state: "expired"`. Clients draw `expired` grey (`--muted`), apart from running, done and stuck.
+An expired card keeps what it has today: `decision: "denied"`, `reason` `APPROVAL_EXPIRED_REASON`, `reasonCode` `expired`, and a later `approve` / `deny` is 403 `approval_forbidden` with `reason` `expired`. That is why a client that does not know `status` still shows an expired card, **as “denied”**: an old client cannot tell an expired card from a denial. The release notes must say so. A new client must display the card by `status` (grey, `--muted`), never by `decision`. A card a routine or an open group conversation still waits on is not closed as `superseded`; confirm cards and takeovers still do not expire. The `approval_reminder` line already has `state: "expired"`. Clients draw `expired` grey (`--muted`), apart from running, done and stuck.
+
+`timeout`: today the card expires `ROBROZ_APPROVAL_TTL_SECS` after it was issued, default 24 hours (see [Auto-review and expiry](#auto-review-and-expiry)). v0.3 keeps that variable and that default; it is a proposed default, and the implementation PR for #226 states it again. `superseded` does not use it.
 
 ### Queued messages (#227)
 
@@ -1485,6 +1487,8 @@ New event `queue`, `id` is `queue:{messageId}`. The message itself is still a `m
 | `taskId` | string | Present only once `dequeued`: the task it started or joined. |
 | `resolvedAt` | RFC 3339 | Present once `dequeued` or `removed`. |
 
+- **Default is the queue.** A line sent to a bro that is busy goes to the queue. Only when the person presses “append” on the running task card does the line join that task as a follow-up. The host does not guess which one the person means; the person chooses. (This replaces today's behaviour, where such a line is attached to the open task automatically. The change is for the #227 implementation PR, which says so in its own notes.)
+- `POST /api/groups/{id}/say` request `Say` gains the optional `appendToTaskId`: set to the id of the running task when the person pressed “append”. Without it, a line for a busy bro is queued. Old bodies without it are unchanged. If the named task is `done`, or is not the one this bro runs in this group, the answer is 409 `append_target_closed`.
 - `POST /api/groups/{id}/say` reply `Said` gains the optional `queueId` (`queue:{messageId}`), present when the message was queued. Everything else in `Said` is unchanged.
 - `POST /api/queue/{id}/remove`: `id` is the `queue:{messageId}` id. 200 with the `queue` event (`state` `removed`). 404 `queue_item_not_found`. 409 `queue_item_not_queued` (already sent or removed).
 
@@ -1502,7 +1506,7 @@ New event `handoff`, `id` is `handoff:{taskId}` where `taskId` is the task the r
 | `parentTaskId` | string | The task that was running when the hand-off happened, if any. |
 | `brief` | string | One line on what was handed over. |
 
-`GET /api/groups/{id}/handoffs/{handoffId}/transcript` (optional `since={seq}`, returns only larger `seq`): 200 `{"handoffId","entries":[{"seq","role","botId"?,"botName"?,"body","createdAt"}]}`. `seq` is 1-based with no gaps. `role` is `instruction` / `progress` / `reply`. `body` is at most `HANDOFF_ENTRY_BODY_MAX` (4000) characters, with every line starting with `robroz-` stripped, as in quoted replies. 404 `group_not_found`, 404 `handoff_not_found`. Anyone who can read the group can read it.
+`GET /api/groups/{id}/handoffs/{handoffId}/transcript` (optional `since={seq}`, returns only larger `seq`): 200 `{"handoffId","entries":[{"seq","role","botId"?,"botName"?,"body","createdAt"}]}`. `seq` is 1-based with no gaps. `role` is `instruction` / `progress` / `reply`. The transcript holds only the summary lines the host writes, plus the `brief` on the chip. It is not the model's full context. `body` is at most `HANDOFF_ENTRY_BODY_MAX` (4000) characters, with every line starting with `robroz-` stripped, as in quoted replies. 404 `group_not_found`, 404 `handoff_not_found`. Anyone who can read the group can read it.
 
 ### /compact and /context (#229)
 
@@ -1513,11 +1517,13 @@ New event `handoff`, `id` is `handoff:{taskId}` where `taskId` is the task the r
 
 ### Token usage (#230)
 
-`GET /api/usage?from=YYYY-MM-DD&to=YYYY-MM-DD[&bucket=day|week|month][&groupBy=bro,model,user][&botId=][&model=][&userId=]`. Dates are UTC and inclusive, at most `USAGE_RANGE_MAX_DAYS` (366) apart. `bucket` defaults to `day`; a week starts on Monday. `groupBy` is a comma list of `bro`, `model`, `user`; default none, so one row per bucket. A caller sees the usage of the bros they own; an admin sees all, and only an admin may pass another `userId`.
+`GET /api/usage?from=YYYY-MM-DD&to=YYYY-MM-DD[&bucket=day|week|month][&groupBy=bro,model][&botId=][&model=]`. Dates are UTC and inclusive, at most `USAGE_RANGE_MAX_DAYS` (366) apart. `bucket` defaults to `day`; a week starts on Monday. `groupBy` is `bro`, `model`, or `bro,model`; default none, so one row per bucket.
 
-- 200 `UsageReport`: `{"from","to","bucket","groupBy":[…],"rows":[…],"totals":{"inputTokens","outputTokens","totalTokens","calls"}}`. A row is `{"periodStart","botId"?,"botName"?,"model"?,"userId"?,"userName"?,"inputTokens","outputTokens","totalTokens","calls","estimated"}`; a dimension that was not requested is absent. `estimated` is true when at least one call had no count from the model. Rows are ordered by `periodStart`, then by the `groupBy` dimensions. No usage in the range is 200 with empty `rows`.
-- 400 `bad_usage_range` (not a date, `from` after `to`, or too long), 400 `bad_usage_group_by`, 403 `usage_forbidden`.
-- `GET /api/usage/csv` takes the same query and returns `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="robroz-usage-{from}-{to}.csv"`. The first line is `USAGE_CSV_HEADER` (`period_start,bot_id,bot_name,model,user_id,user_name,input_tokens,output_tokens,total_tokens,calls,estimated`); the columns are the same whatever `groupBy` is, and a dimension that was not requested is an empty cell. Quoting is RFC 4180, lines end with `\n`, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` so a spreadsheet does not run it (`UsageReport::to_csv`).
+**Per-user isolation.** Every caller sees only their own usage, and an admin is no exception. There is no `userId` parameter and no `user` value for `groupBy`. Each stored usage row carries a `user_id`, and the host filters on the caller's own id, so other users' data is never returned, in the JSON reply or in the CSV.
+
+- 200 `UsageReport`: `{"from","to","bucket","groupBy":[…],"rows":[…],"totals":{"inputTokens","outputTokens","totalTokens","calls"}}`. A row is `{"periodStart","botId"?,"botName"?,"model"?,"inputTokens","outputTokens","totalTokens","calls","estimated"}`; a dimension that was not requested is absent. `estimated` is true when at least one call had no count from the model. Rows are ordered by `periodStart`, then by the `groupBy` dimensions. No usage in the range is 200 with empty `rows`.
+- 400 `bad_usage_range` (not a date, `from` after `to`, or too long), 400 `bad_usage_group_by` (empty, a repeated name, or an unknown name such as `user`).
+- `GET /api/usage/csv` takes the same query and returns `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="robroz-usage-{from}-{to}.csv"`. The first line is `USAGE_CSV_HEADER` (`period_start,bot_id,bot_name,model,input_tokens,output_tokens,total_tokens,calls,estimated`); the columns are the same whatever `groupBy` is, and a dimension that was not requested is an empty cell. Quoting is RFC 4180, lines end with `\n`, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` so a spreadsheet does not run it (`UsageReport::to_csv`).
 
 ### Skills from recorded steps (#231)
 
@@ -1536,4 +1542,4 @@ While a task runs, the host records what the bro really did, one `RecordedStep` 
 At most `RECORDED_STEPS_PER_TASK_MAX` (200) steps are kept per task.
 
 - `GET /api/tasks/{id}/steps`: 200 `{"taskId","botId","steps":[RecordedStep],"truncated"}`. 404 `task_not_found`.
-- `POST /api/tasks/{id}/skill` body `{"slug","title","scope"?,"seqs"?,"note"?}`: `scope` as in `POST /api/skills` (default: the bro that ran the task); `seqs` picks steps by `seq` (default: every step with `ok` true); `note` is a line put before the steps. 201 `Skill`, `kept` at once like `POST /api/skills`, with two new optional fields: `sourceTaskId` and `steps`. `instruction` stays plain text and is what the model sees (`Skill::instruction_from_steps`: the note, then one numbered line per step, cut at a line end to fit `SKILL_INSTRUCTION_MAX`), so skill injection and the skills routes are unchanged. 400 `bad_slug`, 400 `bad_step_selection`, 404 `task_not_found`, 409 `slug_taken`, 409 `no_recorded_steps`.
+- `POST /api/tasks/{id}/skill` body `{"slug","title","scope"?,"seqs"?,"note"?}`: `scope` as in `POST /api/skills` (default: the bro that ran the task); `seqs` picks steps by `seq` (default: every step with `ok` true); `note` is a line put before the steps. 201 `Skill`, `kept` at once like `POST /api/skills`, with two new optional fields: `sourceTaskId` and `steps`. `instruction` stays plain text and is what the model sees, and a skill saved from steps is plain text only: v0.3 has no script skills (`Skill::instruction_from_steps`: the note, then one numbered line per step, cut at a line end to fit `SKILL_INSTRUCTION_MAX`), so skill injection and the skills routes are unchanged. 400 `bad_slug`, 400 `bad_step_selection`, 404 `task_not_found`, 409 `slug_taken`, 409 `no_recorded_steps`.
