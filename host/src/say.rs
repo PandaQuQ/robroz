@@ -140,10 +140,10 @@ pub(crate) async fn say(
         }
         let now = now_rfc3339();
         let (routed, in_group, single) = assignee(&tx, &group_id, &text, picked.as_ref())?;
-        // "Append": the named task must be open, here, and (with `@名字`)
-        // that bro's. Checked before anything is stored.
+        // "Append": the named task must be open and here. An `@名字` does
+        // not change the bro. Checked before anything is stored.
         let append = match input.append_to_task_id.as_deref() {
-            Some(task_id) => match append_target(&tx, &group_id, task_id, routed.as_ref())? {
+            Some(task_id) => match append_target(&tx, &group_id, task_id)? {
                 Some(target) => Some(target),
                 None => return Ok(Outcome::AppendClosed),
             },
@@ -294,13 +294,13 @@ struct AppendTarget {
 }
 
 /// `task_id` when a line may join it: a visible task of this group that is
-/// not `done` and, when the line names a bro with `@名字`, that bro's.
+/// not `done`. An `@名字` in the line is ignored for bro selection: the
+/// task's bro always wins, even when the name is a different bro.
 /// `None` means 409 `append_target_closed`.
 fn append_target(
     conn: &Connection,
     group_id: &str,
     task_id: &str,
-    routed: Option<&(String, String)>,
 ) -> rusqlite::Result<Option<AppendTarget>> {
     let row: Option<(String, String, String)> = conn
         .query_row(
@@ -316,9 +316,6 @@ fn append_target(
     let Some(state) = TaskState::parse(&state).filter(|s| *s != TaskState::Done) else {
         return Ok(None);
     };
-    if routed.is_some_and(|(bot, _)| *bot != bot_id) {
-        return Ok(None);
-    }
     Ok(Some(AppendTarget {
         id: task_id.to_string(),
         bot_id,

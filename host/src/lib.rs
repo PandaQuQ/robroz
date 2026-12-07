@@ -7961,10 +7961,17 @@ mod tests {
         let group = two_bro_group(&app).await;
         let (_, ada) = say_in(&app, &group, "@Ada 写周报").await;
         let ada_task = ada["task"]["id"].as_str().unwrap();
-        // "Append" on Ada's card with `@Bob`: not Bob's task.
+        // "Append" on Ada's card with `@Bob`: the target task's bro (Ada)
+        // still wins; the name is ignored for routing.
+        let ada_tasks = task_ids_of(&path, "b-ada");
+        let bob_tasks = task_ids_of(&path, "b-bob");
         let (status, said) = append_in(&app, &group, "@Bob 你看看", ada_task).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{said}");
-        assert_eq!(said["code"], "append_target_closed");
+        assert_eq!(status, StatusCode::CREATED, "{said}");
+        assert_eq!(said["appendedToTaskId"], ada_task, "{said}");
+        assert_eq!(said["task"]["id"], ada_task);
+        assert_eq!(said["task"]["assigneeBotId"], "b-ada");
+        assert_eq!(task_ids_of(&path, "b-ada"), ada_tasks);
+        assert_eq!(task_ids_of(&path, "b-bob"), bob_tasks);
         // Another group's task is not this group's.
         let (status, _) = append_in(&app, dm, "再加一段", ada_task).await;
         assert_eq!(status, StatusCode::CONFLICT);
@@ -7981,8 +7988,8 @@ mod tests {
         );
         assert_eq!(
             count(&path, "SELECT COUNT(*) FROM follow_ups"),
-            1,
-            "only the DM one"
+            2,
+            "the DM one and the append on Ada's task"
         );
     }
 

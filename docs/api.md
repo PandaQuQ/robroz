@@ -467,7 +467,7 @@ The choice is logged as ids and the rule only (`responder: group <id> bro <id> b
 
 **Follow-ups** (`host/src/follow_ups.rs`): a line whose `Say` carries `appendToTaskId` (the person pressed “append” on a task card) is attached to that task instead of starting a new task or a new status card, whether or not the bro is busy.
 
-- The task must be a visible task of this group (or DM) that is not `done` (`queued` / `running` / `blocked`). If the line starts with `@name`, the name must be that task's bro, and the prompt is the text after it; otherwise the whole line is the follow-up. Anything else is 409 `append_target_closed`, and nothing is stored. The single responder is not asked: the task names the bro.
+- The task must be a visible task of this group (or DM) that is not `done` (`queued` / `running` / `blocked`). If the line starts with `@name`, the target task's bro still wins; the name is ignored for routing (even when it names a different bro), and the prompt is the text after it. Otherwise the whole line is the follow-up. Anything else is 409 `append_target_closed`, and nothing is stored. The single responder is not asked: the task names the bro.
 - A line without `appendToTaskId` is never a follow-up (see the queue above).
 - The follow-up text (after `@name` is stripped) is seen on this task's **next** step:
   - `queued`: `Follow-up:` and the text are appended to the prompt of the step about to run.
@@ -483,7 +483,7 @@ Returns:
 
 - 400 「请填写内容」: blank.
 - 404 「群不存在」.
-- 409 `append_target_closed`: `appendToTaskId` names a task that is `done`, hidden, in another conversation, or (with `@name`) another bro's.
+- 409 `append_target_closed`: `appendToTaskId` names a task that is `done`, not visible in this conversation (hidden or in another conversation), or not found. An `@name` naming a different bro is not an error.
 
 ```sh
 curl -s -X POST $B/api/groups/<groupId>/say -H 'content-type: application/json' \
@@ -1501,7 +1501,7 @@ New event `queue`, `id` is `queue:{messageId}`. The message itself is still a `m
 | `resolvedAt` | RFC 3339 | Present once `dequeued` or `removed`. |
 
 - **Default is the queue.** A line sent to a bro that is busy goes to the queue. Only when the person presses “append” on the running task card does the line join that task as a follow-up. The host does not guess which one the person means; the person chooses. (This replaces today's behaviour, where such a line is attached to the open task automatically. The change is for the #227 implementation PR, which says so in its own notes.)
-- `POST /api/groups/{id}/say` request `Say` gains the optional `appendToTaskId`: set to the id of the running task when the person pressed “append”. Without it, a line for a busy bro is queued. Old bodies without it are unchanged. If the named task is `done`, or is not the one this bro runs in this group, the answer is 409 `append_target_closed`.
+- `POST /api/groups/{id}/say` request `Say` gains the optional `appendToTaskId`: set to the id of the running task when the person pressed “append”. Without it, a line for a busy bro is queued. Old bodies without it are unchanged. If the named task is `done`, not visible in this conversation, or not found, the answer is 409 `append_target_closed`. If an `@name` is also present, the target task's bro still wins; the name is ignored for routing.
 - `POST /api/groups/{id}/say` reply `Said` gains the optional `queueId` (`queue:{messageId}`), present when the message was queued. Everything else in `Said` is unchanged.
 - `POST /api/queue/{id}/remove`: `id` is the `queue:{messageId}` id. 200 with the `queue` event (`state` `removed`). 404 `queue_item_not_found`. 409 `queue_item_not_queued` (already sent or removed).
 - Host behaviour (busy, order, when a line leaves the queue): see [Busy-time queue](#busy-time-queue-227).
