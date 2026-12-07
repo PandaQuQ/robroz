@@ -129,6 +129,10 @@ fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
             .get::<_, Option<String>>(17)?
             .as_deref()
             .and_then(ApprovalReasonCode::parse),
+        // v0.3 contract fields (#226); the host does not write them yet.
+        status: None,
+        expired_at: None,
+        expire_cause: None,
     })
 }
 

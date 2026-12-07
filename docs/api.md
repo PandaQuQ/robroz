@@ -208,6 +208,14 @@ The fixed host texts and their codes (`robroz_contract::error_codes`). A code is
 | GET | `/api/groups/{id}/mcp/{serverId}` | One server in a group | `host/src/mcp.rs:get_group_mcp` |
 | PUT | `/api/groups/{id}/mcp/{serverId}` | Enable in a group | `host/src/mcp.rs:enable_group_mcp` |
 | DELETE | `/api/groups/{id}/mcp/{serverId}` | Disable in a group | `host/src/mcp.rs:disable_group_mcp` |
+| POST | `/api/queue/{id}/remove` | Remove a queued message (v0.3, contract only) | not implemented yet |
+| GET | `/api/groups/{id}/handoffs/{handoffId}/transcript` | Read a hand-off conversation (v0.3, contract only) | not implemented yet |
+| POST | `/api/groups/{id}/bros/{botId}/compact` | Compact a bro's context (v0.3, contract only) | not implemented yet |
+| GET | `/api/groups/{id}/bros/{botId}/context` | Show what is in a bro's context (v0.3, contract only) | not implemented yet |
+| GET | `/api/usage` | Token usage report (v0.3, contract only) | not implemented yet |
+| GET | `/api/usage/csv` | The same report as CSV (v0.3, contract only) | not implemented yet |
+| GET | `/api/tasks/{id}/steps` | Steps a bro recorded on a task (v0.3, contract only) | not implemented yet |
+| POST | `/api/tasks/{id}/skill` | Save a task's steps as a skill (v0.3, contract only) | not implemented yet |
 
 ---
 
@@ -592,8 +600,10 @@ curl -s "$B/api/groups/<groupId>/events?since=2026-11-21T02:35:00Z"
 | `status` | `id` `taskId` `botId` `botName` `state` `label` `createdAt` `updatedAt` `containerUp` | `failure` `waitingFor` `progress` `statusCode` `failureCode` `failureDetail` `progressCode` `progressParams` `startedAt` | Exactly one per task; `id` equals `taskId`. v0.2: `statusCode` is always present from a v0.2 host (the code form of `label`); `failureCode` is present exactly when `failure` is, and `failureDetail` is the raw reason without a prefix (see [failure](#failure)). `progressCode` / `progressParams` are the code form of `progress` (see [progress](#progress)). `startedAt` (contract-v0.3.1) is when the current round first ran (see [startedAt](#startedat)). |
 | `delivery` | `id` `summary` `path` `briefing` `createdAt` | `failure` `needsSetup` `taskId` `botId` `botName` `badge` `failureCode` `failureDetail` | One when a task writes a result. `summary` is usually 「已写入结果」; when an MCP tool approval is denied it is 「未执行」 (Didn't run). `path` is the relative path in the group folder, `tasks/{taskId}/result.txt`. `briefing` true means the result of a routine. `taskId`, `botId` and `botName` identify the task and bro that produced it. The host fills them when the task or bro is known, including failed deliveries. All three are omitted when unknown, so older JSON is unchanged. v0.2: `badge` is `"briefing"` exactly when `briefing` is true, and omitted otherwise (the code form of the 「简报」 corner badge). `failureCode` / `failureDetail` are the code form of `failure`, as on `status`. |
 | `choice` | `id` `botId` `botName` `prompt` `options` `multi` `choice` `createdAt` `answeredAt` `answeredBy` | — | A choice card. `options` is `[{"id","label","primary"}]`. `choice` is `null` until answered, then an array of selected `id`s. |
-| `approval` | `id` `botId` `botName` `action` `summary` `path` `decision` `createdAt` `answeredAt` `answeredBy` | `taskId` `mcpServer` `mcpTool` `reason` `expiresAt` `ownerUserId` `ownerName` `reasonCode` | An approval card. `action` is `delete` / `send` / `spend` / `call` / `rule_add` / `rule_delete` (the last two are Allow-rule confirm cards, and `summary` is the rule text). An unknown value is parsed as a generic card; the whole event does not fail. `decision` is `approved` / `denied` or `null`. A card the host issues for a task has `taskId`. A write-tool MCP card has `mcpServer` and `mcpTool`; without those keys it is some other approval card. `reason` is why it was blocked or already settled; on expiry it is the contract constant `APPROVAL_EXPIRED_REASON` (「审批已过期」, Approval expired). `expiresAt` is the expiry time (RFC 3339, same format as `createdAt`). Both are optional and omitted when absent, so older JSON is unchanged. The host fills `expiresAt` on task approval cards, MCP tool approval cards, bro-issued approval cards and Allow-rule confirm cards. A card blocked by auto-review has `reason` (one sentence from the review model). Confirm cards (`confirm`) and a takeover do not expire. `ownerUserId` / `ownerName` (v0.2) are the bro's owner, the only user who may answer the card; omitted on Allow-rule confirm cards (an admin answers those). `reasonCode` is the code form of `reason`, see [Auto-review and expiry](#auto-review-and-expiry). |
+| `approval` | `id` `botId` `botName` `action` `summary` `path` `decision` `createdAt` `answeredAt` `answeredBy` | `taskId` `mcpServer` `mcpTool` `reason` `expiresAt` `ownerUserId` `ownerName` `reasonCode` `status` `expiredAt` `expireCause` | An approval card. `action` is `delete` / `send` / `spend` / `call` / `rule_add` / `rule_delete` (the last two are Allow-rule confirm cards, and `summary` is the rule text). An unknown value is parsed as a generic card; the whole event does not fail. `decision` is `approved` / `denied` or `null`. A card the host issues for a task has `taskId`. A write-tool MCP card has `mcpServer` and `mcpTool`; without those keys it is some other approval card. `reason` is why it was blocked or already settled; on expiry it is the contract constant `APPROVAL_EXPIRED_REASON` (「审批已过期」, Approval expired). `expiresAt` is the expiry time (RFC 3339, same format as `createdAt`). Both are optional and omitted when absent, so older JSON is unchanged. The host fills `expiresAt` on task approval cards, MCP tool approval cards, bro-issued approval cards and Allow-rule confirm cards. A card blocked by auto-review has `reason` (one sentence from the review model). Confirm cards (`confirm`) and a takeover do not expire. `ownerUserId` / `ownerName` (v0.2) are the bro's owner, the only user who may answer the card; omitted on Allow-rule confirm cards (an admin answers those). `reasonCode` is the code form of `reason`, see [Auto-review and expiry](#auto-review-and-expiry). |
 | `approval_reminder` | `id` `approvalId` `groupId` `groupName` `botId` `botName` `ownerUserId` `ownerName` `state` `createdAt` | `answeredAt` | v0.2. Only in the owner's DM with that bro, for an approval card that sits in another group. `id` is `reminder:{approvalId}`. It has no buttons: the client opens `groupId` to answer. `state` is `waiting` / `approved` / `denied` / `expired`; it is pushed again with the same `id` when the card is answered or expires (`answeredAt` set). Counts as unread in the DM. Older clients skip it as an unknown `type`. |
+| `queue` | `id` `botId` `botName` `messageId` `state` `createdAt` `updatedAt` | `position` `taskId` `resolvedAt` | v0.3 (#227, contract only: the host does not send it yet). A message sent to a busy bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
+| `handoff` | `id` `via` `toBotId` `toBotName` `taskId` `state` `entryCount` `createdAt` `updatedAt` | `fromBotId` `fromBotName` `parentTaskId` `brief` | v0.3 (#228, contract only). Work passed to another bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
 | `confirm` | `id` `botId` `botName` `subject` `taskId` `decision` `createdAt` `answeredAt` `answeredBy` | memory: `memoryId` `kind` `text` `scope`; skill: `slug` `title` `instruction` `scope` | A confirm card; `subject` is `memory` or `skill`. The body is how that memory or skill looks **now**. |
 
 ### Task state and labels
@@ -1439,3 +1449,91 @@ When a task starts, the host registers MCP tools from servers enabled in that gr
 
 Behaviour is in [search-and-mcp.md](search-and-mcp.md#模型怎么调用) and [permissions.md](permissions.md#mcp-tools).
 
+---
+
+## v0.3 contract
+
+Issues #226 to #231. This section fixes the wire shapes only (`robroz_contract::v03`, plus a few optional fields on existing types). **Additive only**: no existing field, enum value, route or status changes, the four task states stay `queued` / `running` / `blocked` / `done`, and a client or host that does not know any of this keeps working. **The host does not emit or serve any of it yet**; each item gets its own implementation PR in the order #227, #226, #228, #229, #230, #231, and a client must not depend on a field until the host PR for it has merged and the contract tag exists. The new routes are marked "contract only" in the [endpoint list](#endpoint-list).
+
+Rules that hold for all of them:
+
+- New enums that a client reads have an `unknown` fallback in the Rust types; the host never writes it. A client shows a neutral state for a value it does not know.
+- `queue` and `handoff` are new event `type`s. Like `approval_reminder`, older clients skip them. They are pushed again with the same `id` when they change, like every card, and neither counts as unread.
+- New routes use the existing error shape `{"error","code"}`. New codes are in `robroz_contract::error_codes::v03`; the existing `group_not_found`, `bot_not_in_group`, `task_not_found`, `bad_slug` and `slug_taken` are reused.
+
+### Expired approval cards (#226)
+
+Optional fields on the `approval` event:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `status` | `pending` / `approved` / `denied` / `expired` | The card's state in one word. A host that writes it writes it on every approval card. Without it (an older host) a client uses `ApprovalStatus::derive(decision, reason)`: a denial whose `reason` is `APPROVAL_EXPIRED_REASON` is `expired`. |
+| `expiredAt` | RFC 3339 | When it expired. Present exactly when `status` is `expired`. |
+| `expireCause` | `timeout` / `superseded` | `timeout`: `expiresAt` passed (the only cause before v0.3). `superseded`: the conversation moved on and nothing is waiting on the card. Present exactly when `status` is `expired`. |
+
+An expired card keeps what it has today: `decision: "denied"`, `reason` `APPROVAL_EXPIRED_REASON`, `reasonCode` `expired`, and a later `approve` / `deny` is 403 `approval_forbidden` with `reason` `expired`. That is why a client that does not know `status` still shows an expired card. A card a routine or an open group conversation still waits on is not closed as `superseded`; confirm cards and takeovers still do not expire. The `approval_reminder` line already has `state: "expired"`. Clients draw `expired` grey (`--muted`), apart from running, done and stuck.
+
+### Queued messages (#227)
+
+New event `queue`, `id` is `queue:{messageId}`. The message itself is still a `message` event; the card says it has not gone to the bro yet.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` `botId` `botName` `messageId` `createdAt` `updatedAt` | string | Always present. |
+| `state` | `queued` / `dequeued` / `removed` | `queued`: waiting. `dequeued`: handed to the bro, it started a task or joined an open one. `removed`: the person removed it first. This is not a task state. |
+| `position` | integer, 1-based | Present only while `queued`; 1 is next. The card is pushed again when it changes. |
+| `taskId` | string | Present only once `dequeued`: the task it started or joined. |
+| `resolvedAt` | RFC 3339 | Present once `dequeued` or `removed`. |
+
+- `POST /api/groups/{id}/say` reply `Said` gains the optional `queueId` (`queue:{messageId}`), present when the message was queued. Everything else in `Said` is unchanged.
+- `POST /api/queue/{id}/remove`: `id` is the `queue:{messageId}` id. 200 with the `queue` event (`state` `removed`). 404 `queue_item_not_found`. 409 `queue_item_not_queued` (already sent or removed).
+
+### Hand-offs (#228)
+
+New event `handoff`, `id` is `handoff:{taskId}` where `taskId` is the task the receiving bro runs (see [multi-agent.md](design/multi-agent.md)).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` `via` `toBotId` `toBotName` `taskId` `state` `entryCount` `createdAt` `updatedAt` | | Always present. |
+| `via` | `router` / `bro` | Who passed the work on. |
+| `state` | `queued` / `running` / `blocked` / `done` | The state of `taskId`, the existing task states. |
+| `entryCount` | integer | Lines in the transcript. The card is pushed again when it grows, so a client that has the transcript open fetches the new lines. |
+| `fromBotId` `fromBotName` | string | The sending bro. Absent when `via` is `router`. |
+| `parentTaskId` | string | The task that was running when the hand-off happened, if any. |
+| `brief` | string | One line on what was handed over. |
+
+`GET /api/groups/{id}/handoffs/{handoffId}/transcript` (optional `since={seq}`, returns only larger `seq`): 200 `{"handoffId","entries":[{"seq","role","botId"?,"botName"?,"body","createdAt"}]}`. `seq` is 1-based with no gaps. `role` is `instruction` / `progress` / `reply`. `body` is at most `HANDOFF_ENTRY_BODY_MAX` (4000) characters, with every line starting with `robroz-` stripped, as in quoted replies. 404 `group_not_found`, 404 `handoff_not_found`. Anyone who can read the group can read it.
+
+### /compact and /context (#229)
+
+`POST /api/groups/{id}/say` is **unchanged**: a body of `/compact` sent there is an ordinary message. The client recognises the two lines itself (`SlashCommand::parse`: exactly `/compact` or `/context` after trimming, lower case, no argument) and calls these routes instead of sending anything. No message, task or card is created, and the bro is not asked.
+
+- `POST /api/groups/{id}/bros/{botId}/compact`: 200 `CompactResult` `{"groupId","botId","compacted","tokensBefore","tokensAfter","estimated","skipped"?,"compactedAt"?}`. `skipped` is `empty` or `already_compact`, present only when `compacted` is false; `compactedAt` only when true. `estimated` is true when the counts are the host's estimate. 404 `group_not_found`, 404 `bot_not_in_group`, 409 `bro_busy` (the bro has a `queued` or `running` task here).
+- `GET /api/groups/{id}/bros/{botId}/context`: 200 `ContextReport` `{"groupId","botId","usedTokens","windowTokens"?,"estimated","parts":[{"kind","label"?,"tokens"}],"updatedAt"}`. `kind` is `system` / `memory` / `skill` / `history` / `summary` / `tool_result`. It lists sizes and names (for example a skill slug) only, never the text. Same 404s as above.
+
+### Token usage (#230)
+
+`GET /api/usage?from=YYYY-MM-DD&to=YYYY-MM-DD[&bucket=day|week|month][&groupBy=bro,model,user][&botId=][&model=][&userId=]`. Dates are UTC and inclusive, at most `USAGE_RANGE_MAX_DAYS` (366) apart. `bucket` defaults to `day`; a week starts on Monday. `groupBy` is a comma list of `bro`, `model`, `user`; default none, so one row per bucket. A caller sees the usage of the bros they own; an admin sees all, and only an admin may pass another `userId`.
+
+- 200 `UsageReport`: `{"from","to","bucket","groupBy":[…],"rows":[…],"totals":{"inputTokens","outputTokens","totalTokens","calls"}}`. A row is `{"periodStart","botId"?,"botName"?,"model"?,"userId"?,"userName"?,"inputTokens","outputTokens","totalTokens","calls","estimated"}`; a dimension that was not requested is absent. `estimated` is true when at least one call had no count from the model. Rows are ordered by `periodStart`, then by the `groupBy` dimensions. No usage in the range is 200 with empty `rows`.
+- 400 `bad_usage_range` (not a date, `from` after `to`, or too long), 400 `bad_usage_group_by`, 403 `usage_forbidden`.
+- `GET /api/usage/csv` takes the same query and returns `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="robroz-usage-{from}-{to}.csv"`. The first line is `USAGE_CSV_HEADER` (`period_start,bot_id,bot_name,model,user_id,user_name,input_tokens,output_tokens,total_tokens,calls,estimated`); the columns are the same whatever `groupBy` is, and a dimension that was not requested is an empty cell. Quoting is RFC 4180, lines end with `\n`, and a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` so a spreadsheet does not run it (`UsageReport::to_csv`).
+
+### Skills from recorded steps (#231)
+
+While a task runs, the host records what the bro really did, one `RecordedStep` per thing:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `seq` | integer | 1-based, no gaps inside one task. |
+| `kind` | `tool` / `command` / `file_write` / `page_open` | `command` is a command that changed something; read-only commands are not recorded. |
+| `title` | string | At most `STEP_TITLE_MAX` (120) characters. |
+| `detail` | string | The command line, path or address; at most `STEP_DETAIL_MAX` (500). Never a secret: the host drops environment values, tokens and header values before storing a step. |
+| `tool` | string | `server/tool` for an MCP call. |
+| `ok` | boolean | False when the step failed. |
+| `at` | RFC 3339 | |
+
+At most `RECORDED_STEPS_PER_TASK_MAX` (200) steps are kept per task.
+
+- `GET /api/tasks/{id}/steps`: 200 `{"taskId","botId","steps":[RecordedStep],"truncated"}`. 404 `task_not_found`.
+- `POST /api/tasks/{id}/skill` body `{"slug","title","scope"?,"seqs"?,"note"?}`: `scope` as in `POST /api/skills` (default: the bro that ran the task); `seqs` picks steps by `seq` (default: every step with `ok` true); `note` is a line put before the steps. 201 `Skill`, `kept` at once like `POST /api/skills`, with two new optional fields: `sourceTaskId` and `steps`. `instruction` stays plain text and is what the model sees (`Skill::instruction_from_steps`: the note, then one numbered line per step, cut at a line end to fit `SKILL_INSTRUCTION_MAX`), so skill injection and the skills routes are unchanged. 400 `bad_slug`, 400 `bad_step_selection`, 404 `task_not_found`, 409 `slug_taken`, 409 `no_recorded_steps`.

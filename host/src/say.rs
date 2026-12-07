@@ -219,6 +219,8 @@ pub(crate) async fn say(
             message,
             task,
             appended_to_task_id,
+            // v0.3 contract field (#227); the host does not queue yet.
+            queue_id: None,
         }))
     })();
     drop(conn);

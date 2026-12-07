@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- v0.3 contract types for #226 to #231, additive only and not emitted by the host yet (**contract change, needs Panda's approval and a `contract-v*` tag before clients may read them**): the `approval` event's `status`, `expiredAt` and `expireCause`; the `queue` and `handoff` events and `Said.queueId`; the `/compact` and `/context` replies; the token usage report and its CSV; and `RecordedStep` with `Skill.sourceTaskId` and `Skill.steps`. Existing fields, enum values, routes and the four task states are unchanged. See [docs/api.md](docs/api.md#v03-contract).
+
 ## [0.2.0] - 2026-11-27
 
 ### Added
