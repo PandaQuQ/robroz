@@ -8,8 +8,8 @@
 //!   was issued, see [`super::approval_ttl`]). The task it gated ends `done`
 //!   with `failure` 「审批已过期」, exactly as before v0.3.
 //! - `superseded`: nothing waits on it any more. The task it gated has
-//!   already ended (or is gone), a newer approval card was issued for the
-//!   same task, or its group was deleted. The task is not touched: it has
+//!   already ended (or is gone), a newer approval card with the
+//!   same `action` was issued for the same task, or its group was deleted. The task is not touched: it has
 //!   already moved on. A card with no task (a bro's own card, an Allow-rule
 //!   confirm card) is never superseded, because no state says it is stale.
 //!
@@ -97,12 +97,14 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Open, visible task cards that nothing waits on any more: the gated task
-/// is gone or `done`, or a newer card was issued for the same task.
+/// is gone or `done`, or a newer card with the same `action` was issued
+/// for the same task (PM decision, contract "Expired approval cards").
 const SUPERSEDED: &str = "a.decision IS NULL AND a.subject_kind IS NULL AND a.task_id IS NOT NULL
        AND (a.review_state IS NULL OR a.review_state = 'blocked')
        AND (NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = a.task_id AND t.state <> 'done')
             OR EXISTS (SELECT 1 FROM approvals n
-                       WHERE n.task_id = a.task_id AND n.subject_kind IS NULL AND n.rowid > a.rowid))";
+                       WHERE n.task_id = a.task_id AND n.action = a.action
+                         AND n.subject_kind IS NULL AND n.rowid > a.rowid))";
 
 /// Whether open card `id` is superseded (see [`SUPERSEDED`]).
 pub(crate) fn is_superseded(conn: &Connection, id: &str) -> rusqlite::Result<bool> {

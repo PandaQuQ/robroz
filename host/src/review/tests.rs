@@ -1265,7 +1265,7 @@ async fn a_card_a_blocked_task_still_waits_on_is_not_superseded() {
 }
 
 #[tokio::test]
-async fn a_newer_card_for_the_same_task_supersedes_the_older_one() {
+async fn a_newer_card_for_the_same_task_and_action_supersedes_the_older_one() {
     let h = harness();
     let (bot, dm) = h.bro("ada").await;
     let (task_id, older, _) = h.blocked_task(&dm, &bot);
@@ -1385,4 +1385,46 @@ async fn deleting_a_group_expires_its_open_cards_as_superseded() {
         .unwrap();
     assert_eq!(cause.as_deref(), Some("superseded"));
     assert_eq!(h.reminders(&dm).await[0]["state"], "expired");
+}
+
+#[tokio::test]
+async fn a_newer_card_with_another_action_for_the_same_task_does_not_supersede() {
+    let h = harness();
+    let (bot, dm) = h.bro("ada").await;
+    let (task_id, older, _) = h.blocked_task(&dm, &bot);
+    let newer = {
+        let conn = h.db();
+        let now = crate::now_rfc3339();
+        crate::approvals::gate_mcp_task(
+            &conn,
+            &task_id,
+            "调用 notes.write",
+            "h2",
+            &now,
+            "notes",
+            "write",
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT id FROM approvals WHERE task_id = ?1 AND action = 'call'",
+            [&task_id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert!(h.expire(Duration::zero()).is_empty(), "different action");
+    assert_eq!(h.card(&older).await["status"], "pending");
+    assert_eq!(h.card(&newer).await["status"], "pending");
+    // The older card still expires by timeout at its `expiresAt`.
+    let expired = h.expire(Duration::hours(25));
+    assert!(expired.contains(&older), "{expired:?}");
+    let card = h.card(&older).await;
+    assert_eq!(
+        v03(&card),
+        (
+            json!("expired"),
+            card["answeredAt"].clone(),
+            json!("timeout")
+        )
+    );
 }
