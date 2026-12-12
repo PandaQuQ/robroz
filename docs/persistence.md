@@ -29,7 +29,7 @@ Main tables, by what they hold:
 | Tasks and results | `tasks`, `deliveries`, `turns`, `follow_ups`, `router_plans`, `step_clocks` |
 | Cards | `approvals` (approval and confirm cards), `choices`, `review_rules` (allow rules) |
 | Routines | `schedules` |
-| Memories and skills | `memories`, `skills`, `group_skills` (which skills are enabled in which group) |
+| Memories and skills | `memories`, `skills`, `group_skills` (which skills are enabled in which group), `memory_migrations` (one-time memory migrations already run) |
 | Settings | `settings` (model and search settings, including their keys) |
 | MCP | `mcp_servers` (including secrets), `group_mcp` (which servers are enabled in which group) |
 | Read position and live stream | `group_reads`, `group_changes`, `event_log_meta` |
@@ -39,6 +39,7 @@ Notes:
 
 - `group_changes` is only the change log behind the live stream. Once an hour the host keeps the newest row per card and drops rows older than `ROBROZ_EVENT_RETENTION_HOURS` (default 168 hours, 7 days). The cards themselves stay in their own tables.
 - On startup the host creates missing tables and adds missing columns. Existing rows are kept ([accounts-design.md](accounts-design.md#8-migration)).
+- On startup the host also runs the one-time memory migration; see [Memory](#memory).
 
 ### The group folders
 
@@ -80,7 +81,17 @@ Under `ROBROZ_CONTROL/{taskId}/`: `prompt.txt` (the task prompt), `reply.txt` (t
 
 Memories and skills are rows in the database (`memories`, `skills`), so they survive restarts. Forgetting a memory is a soft delete: the row stays, with `forgotten_at` set, and no list returns it. The rules for memories and skills (who can write one, how bro proposals are confirmed, and how they are selected for the prompt) are in [memory-and-skills.md](memory-and-skills.md).
 
-When a model is configured, the host adds a memory section and a skills section to the system prompt of each task (`host/src/pump.rs`). Each section is capped: 4000 characters for memories and 8000 for skills, counted in Unicode scalar values, including the section header (`MEMORY_PROMPT_MAX` in `host/src/memories.rs`, `SKILL_PROMPT_MAX` in `host/src/skills.rs`). Entries are taken newest first by `updatedAt`. The loop stops at the first entry that does not fit, so that entry and every older one are left out of the prompt. An entry is never cut in half. Entries left out are still in the database and still appear in the memory and skill lists.
+A memory's `scope` is `user` (the personal profile library, "about me"), `shared` (one memory every bro remembers) or `bot:<botId>` (that bro's own). Other strings can exist in the database; they are listed and can be edited, but are never put into a prompt. The rules are in [memory-and-skills.md](memory-and-skills.md).
+
+**One-time migration.** On the first start of a version that has it, the host moves older `scope` `user` memories whose `kind` is not `profile`, in place: id and timestamps stay, nothing is copied. A `source` `bot` row whose confirm card names a bro that still exists becomes `bot:<that bro>`, with `sourceTaskId` from the card's task. Every other such row becomes one `shared` memory. The run is recorded in `memory_migrations` as `split_profile_library`, so it never repeats (`host/src/memories.rs`). The migration only updates `scope` (and `sourceTaskId`); it deletes no rows.
+
+When a model is configured, the host adds memory paragraphs and a skills section to the system prompt of each task (`host/src/pump.rs`, `memories::prompt_sections`):
+
+- `About the user:` the personal profile library (`scope` `user`, `kept`, not forgotten), newest `updatedAt` first, within 1000 characters of stored `text` (`PROFILE_MEMORY_MAX`).
+- `You remember:` the bro's own memories (`bot:<assignee>`), then the `shared` ones, each `kept` and not forgotten, newest `updatedAt` first within each part. Both parts share one budget of 4000 characters, including the header (`MEMORY_PROMPT_MAX`).
+- Skills: capped at 8000 characters, including the header (`SKILL_PROMPT_MAX` in `host/src/skills.rs`).
+
+Characters are counted in Unicode scalar values. In each paragraph, the loop stops at the first entry that does not fit, so that entry and every later one are left out. An entry is never cut in half. Entries left out are still in the database and still appear in the memory and skill lists.
 
 ## What does not carry over
 
