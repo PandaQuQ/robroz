@@ -649,6 +649,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     bros::migrate(conn)?;
     conn.execute_batch(unread::SCHEMA)?;
     conn.execute_batch(memories::SCHEMA)?;
+    memories::migrate(conn)?;
     conn.execute_batch(skills::SCHEMA)?;
     let _ = conn.execute("ALTER TABLE tasks ADD COLUMN needs_setup TEXT", []);
     // PR-C3: `Status.startedAt`, when the current round first ran. No
@@ -6029,11 +6030,11 @@ mod tests {
             "done tasks are not asked again"
         );
 
-        post_memory(&app, "user", "habit", "共享习惯").await;
+        post_memory(&app, "user", "profile", "共享资料").await;
         post_memory(&app, "bot:bot-ada", "profile", "Ada 专用旧").await;
         post_memory(&app, "bot:bot-bob", "habit", "Bob 的，Ada 不该看到").await;
         post_memory(&app, "bot:bot-ada", "project", "Ada 专用新").await;
-        post_memory(&app, "user", "habit", "忘掉的").await;
+        post_memory(&app, "user", "profile", "忘掉的").await;
         let forgotten = memories_with(&app, "")
             .await
             .into_iter()
@@ -6072,7 +6073,7 @@ mod tests {
             .expect("kept memories go into the system prompt");
         assert_eq!(
             section,
-            "You remember:\n[project] Ada 专用新\n[profile] Ada 专用旧\n[habit] 共享习惯"
+            "About the user:\n[profile] 共享资料\n\nYou remember:\n[project] Ada 专用新\n[profile] Ada 专用旧"
         );
         assert!(
             !section.contains("Bob")
@@ -6704,6 +6705,11 @@ mod tests {
         assert_eq!(pending[0]["source"], "bot");
         assert_eq!(pending[0]["id"], card["memoryId"]);
         assert_eq!(
+            pending[0]["sourceTaskId"],
+            task_id.as_str(),
+            "a bro's proposal records the task that proposed it"
+        );
+        assert_eq!(
             pending[0]["confirmId"],
             card_id.as_str(),
             "the memory page answers through this card"
@@ -6855,7 +6861,10 @@ mod tests {
         );
         let cards = confirms_in(&events_of(&app, &group_id).await);
         assert_eq!(cards.len(), 1, "{cards:?}");
-        assert_eq!(cards[0]["scope"], "user");
+        assert_eq!(
+            cards[0]["scope"], "bot:bot-ada",
+            "a bro's proposal with scope user lands in its own scope"
+        );
 
         let many: Vec<String> = (0..25)
             .map(|i| memory_line("project", &format!("第 {i} 条")))
@@ -6868,6 +6877,34 @@ mod tests {
             cards.iter().any(|c| c["text"] == "第 19 条")
                 && !cards.iter().any(|c| c["text"] == "第 20 条"),
             "first 20 in order"
+        );
+    }
+
+    #[tokio::test]
+    async fn bro_proposal_naming_shared_lands_in_its_own_scope() {
+        let path = temp_db();
+        let volumes = temp_volumes();
+        let app = app_on(&path, &volumes);
+        let lines = [
+            r#"robroz-memory:{"kind":"habit","text":"大家都记得","scope":"shared"}"#,
+            "正文",
+        ];
+        let (group_id, _) = seed_task(
+            &app,
+            "记忆",
+            &lines.join(
+                "
+",
+            ),
+        )
+        .await;
+        let mut fake = super::sandbox::FakeSandbox::new();
+        run_once(&path, &volumes, &mut fake);
+        let cards = confirms_in(&events_of(&app, &group_id).await);
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert_eq!(
+            cards[0]["scope"], "bot:bot-ada",
+            "only a person writes shared memories"
         );
     }
 

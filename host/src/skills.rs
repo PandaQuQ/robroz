@@ -265,7 +265,7 @@ pub(crate) async fn list_skills(
     let mut filters = vec!["forgotten_at IS NULL".to_string()];
     let mut values: Vec<String> = Vec::new();
     if let Some(scope) = param("scope") {
-        let Some(scope) = MemoryScope::parse(scope) else {
+        let Some(scope) = MemoryScope::parse(scope).filter(|s| *s != MemoryScope::Shared) else {
             return error_response(StatusCode::BAD_REQUEST, BAD_SCOPE);
         };
         values.push(scope.to_string());
@@ -320,7 +320,11 @@ pub(crate) async fn create_skill(
     };
     let conn = lock_db(&state);
     let result = (|| {
-        let scope = match crate::memories::checked_scope(&conn, &body.scope)? {
+        let scope = match crate::memories::checked_scope(
+            &conn,
+            &body.scope,
+            crate::memories::ScopeFor::Skill,
+        )? {
             Ok(scope) => scope,
             Err(msg) => return Ok(Err((StatusCode::BAD_REQUEST, msg))),
         };
@@ -383,10 +387,13 @@ pub(crate) async fn update_skill(
         };
         let scope = match body.scope.as_deref() {
             None => current.scope,
-            Some(raw) => match crate::memories::checked_scope(&conn, raw)? {
-                Ok(scope) => scope,
-                Err(msg) => return Ok(Err((StatusCode::BAD_REQUEST, msg))),
-            },
+            Some(raw) => {
+                match crate::memories::checked_scope(&conn, raw, crate::memories::ScopeFor::Skill)?
+                {
+                    Ok(scope) => scope,
+                    Err(msg) => return Ok(Err((StatusCode::BAD_REQUEST, msg))),
+                }
+            }
         };
         let title = title.unwrap_or(current.title);
         let instruction = instruction.unwrap_or(current.instruction);
