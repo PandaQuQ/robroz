@@ -6881,6 +6881,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bro_proposal_naming_shared_lands_in_its_own_scope() {
+        let path = temp_db();
+        let volumes = temp_volumes();
+        let app = app_on(&path, &volumes);
+        let lines = [
+            r#"robroz-memory:{"kind":"habit","text":"大家都记得","scope":"shared"}"#,
+            "正文",
+        ];
+        let (group_id, _) = seed_task(
+            &app,
+            "记忆",
+            &lines.join(
+                "
+",
+            ),
+        )
+        .await;
+        let mut fake = super::sandbox::FakeSandbox::new();
+        run_once(&path, &volumes, &mut fake);
+        let cards = confirms_in(&events_of(&app, &group_id).await);
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        assert_eq!(
+            cards[0]["scope"], "bot:bot-ada",
+            "only a person writes shared memories"
+        );
+    }
+
+    #[tokio::test]
     async fn model_reply_memory_line_raises_a_card_and_stays_out_of_the_result() {
         let path = temp_db();
         let volumes = temp_volumes();

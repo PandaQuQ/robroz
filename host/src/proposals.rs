@@ -25,6 +25,7 @@ use robroz_contract::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::approvals::{decision_text, parse_decision};
+use crate::memories::ScopeFor;
 use crate::{memories, new_id, skills, TimedEvent};
 
 /// `approvals.action` of a confirm card. Approval queries skip these rows.
@@ -97,7 +98,9 @@ pub(crate) fn ingest(
                     continue;
                 };
                 // A bad scope (bad format, unknown bro) is still skipped.
-                if resolve_scope(conn, &bot_id, memory.scope.as_deref())?.is_none() {
+                if resolve_scope(conn, &bot_id, memory.scope.as_deref(), ScopeFor::Memory)?
+                    .is_none()
+                {
                     continue;
                 }
                 // The personal profile library (`scope = user`) is written by
@@ -144,7 +147,9 @@ pub(crate) fn ingest(
                 let Ok(instruction) = skills::clean_instruction(&skill.instruction) else {
                     continue;
                 };
-                let Some(scope) = resolve_scope(conn, &bot_id, skill.scope.as_deref())? else {
+                let Some(scope) =
+                    resolve_scope(conn, &bot_id, skill.scope.as_deref(), ScopeFor::Skill)?
+                else {
                     continue;
                 };
                 if skills::has_live_slug(conn, &slug)? {
@@ -185,10 +190,11 @@ fn resolve_scope(
     conn: &Connection,
     bot_id: &str,
     raw: Option<&str>,
+    target: ScopeFor,
 ) -> rusqlite::Result<Option<String>> {
     match raw {
         None => Ok(Some(MemoryScope::for_bot(bot_id).to_string())),
-        Some(raw) => match memories::checked_scope(conn, raw)? {
+        Some(raw) => match memories::checked_scope(conn, raw, target)? {
             Ok(scope) => Ok(Some(scope)),
             Err(_) => Ok(None),
         },

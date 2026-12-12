@@ -1031,14 +1031,15 @@ curl -s -X PATCH $B/api/schedules/<scheduleId> -H 'content-type: application/jso
 
 `Memory`: `{"id","scope","kind","text","source","status","createdAt","updatedAt","confirmId"?,"sourceTaskId"?}`.
 
-There are two kinds of memory (PM decision):
+There are three scopes of memory (PM decisions):
 
 - **Personal profile library** (`scope` `user`, "about me"): basic information about the person. Every bro reads it. Only a person writes it (`POST` / `PATCH /api/memories`). It holds only `kind` `profile`. Its kept and pending entries (not forgotten) share a budget of 1,000 characters.
+- **Shared memory** (`scope` `shared`, v0.3, **contract change, needs PM review**; additive): something the person wants every bro to remember. Stored once, never copied per bro. Any `kind`. It does not count against the profile budget; each entry has the normal 2,000-character limit. Only a person writes it: a bro's proposal naming `shared` is stored as that bro's own memory.
 - **Per-bro memory** (`scope` `bot:<botId>`): each bro's own memory. Bros do not see each other's.
 
 | Field | Values |
 | --- | --- |
-| `scope` | `user` (the personal profile library, read by every bro) or `bot:<botId>` (only this bro) |
+| `scope` | `user` (the personal profile library, read by every bro), `shared` (one memory every bro remembers) or `bot:<botId>` (only this bro). Readers must not fail on any other string: keep and show it as it came (`MemoryScope::Other`, see below) |
 | `kind` | `profile` / `habit` / `project` |
 | `source` | `user` (written by a person) / `bot` (proposed by a bro) |
 | `status` | `pending` (to confirm) / `kept` (in use) / `rejected` (denied, kept as a record and not used) |
@@ -1047,7 +1048,14 @@ There are two kinds of memory (PM decision):
 
 Forgetting is a soft delete; forgotten items are never returned. Code: `host/src/memories.rs`.
 
-**Migration of older databases.** On start, once, the host copies every not-yet-forgotten `scope` `user` memory whose `kind` is not `profile` to each existing bro as `bot:<botId>`, with the same `kind`, `text`, `source`, `status`, timestamps and `sourceTaskId` and a new id, and soft-deletes the original (`host/src/memories.rs:split_profile_library`). The run is recorded in the `memory_migrations` table, so it never repeats, and a bro created later does not get those copies. If there is no bro yet, nothing moves and the run is not recorded; it runs on a later start once a bro exists. For a pending original, its open confirm card is pointed at the copy of the bro that raised it; each other bro's copy gets its own copy of that card in the same group.
+**Unknown scopes (forward compatibility).** `Memory.scope` stays a plain string on the wire. `robroz_contract::MemoryScope` now implements serde: `user`, `shared` and `bot:<botId>` map to their variants, and any other string (for example a later `group:<id>`) deserialises to `MemoryScope::Other(raw)` instead of failing, and serialises back to exactly the same string. `MemoryScope::from_wire` does the same for a plain `&str`, and `Memory::scope_kind()` reads a memory's scope this way. A client shows an `Other` scope as its raw value and does not offer it as a write target. `MemoryScope::parse` stays strict (unknown → `None`); the host uses it to validate writes, so the host still answers 400 to an unknown scope.
+
+**Migration of older databases.** On start, once, every not-yet-forgotten `scope` `user` memory whose `kind` is not `profile` is moved out of the personal profile library in place: the row keeps its id, `kind`, `text`, `source`, `status` and timestamps, and nothing is copied (`host/src/memories.rs:split_profile_library`).
+
+- `source` `bot` with a confirm card (`approvals` row with `subject_kind` `memory` and `subject_id` = the memory id; the row stays after the card is answered) whose bro still exists: it becomes that bro's own memory, `bot:<botId>`, and `sourceTaskId` is set from the card's `task_id`. A pending memory's open card keeps pointing at it, so no card is created or moved.
+- `source` `user`, or a `bot` memory with no card or whose bro no longer exists: it becomes one `shared` memory.
+
+The run is recorded in the `memory_migrations` table (`split_profile_library`), so it never repeats. It does not need a bro to exist.
 
 ### GET /api/memories
 
@@ -1072,7 +1080,7 @@ A person adds a memory; `source` is `user`, `status` is `kept` immediately. A ma
 
 | Request field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `scope` | string | yes | `user` (personal profile library; `kind` must be `profile`) or `bot:<botId>`; the bot must exist. |
+| `scope` | string | yes | `user` (personal profile library; `kind` must be `profile`), `shared` (every bro, any `kind`) or `bot:<botId>`; the bot must exist. |
 | `kind` | string | yes | |
 | `text` | string | yes | Trimmed, non-empty, at most 2,000 characters. |
 
@@ -1108,16 +1116,16 @@ Only the fields that are sent are changed: `text`, `kind`, `scope` (same rules a
 
 When a model is configured, the host adds two memory blocks to the system prompt of the bro running the task, the personal profile library first, then the bro's own memories, separated by a blank line (`host/src/memories.rs:prompt_sections`):
 
-1. **`About the user:`** the personal profile library: `scope` `user`, `status=kept`, not forgotten. It has its own budget of 1,000 characters of stored `text` (Unicode scalar values, as for `memory_too_long`; the header and the `[kind]` prefixes are not counted), so a library within its budget is always injected in full and never competes with the bro's 4,000-character block. Only older databases can be over it: then the newest entries are kept and older whole entries are left out.
-2. **`You remember:`** the bro's own memories: `scope` `bot:<assignee>`, `status=kept`, not forgotten. At most 4,000 characters for the whole block, header included; older items are dropped whole when it would overflow (`prompt_section`).
+1. **`About the user:`** (unchanged) the personal profile library: `scope` `user`, `status=kept`, not forgotten. It has its own budget of 1,000 characters of stored `text` (Unicode scalar values, as for `memory_too_long`; the header and the `[kind]` prefixes are not counted), so a library within its budget is always injected in full and never competes with the bro's 4,000-character block. Only older databases can be over it: then the newest entries are kept and older whole entries are left out.
+2. **`You remember:`** the bro's own memories (`scope` `bot:<assignee>`), then the `shared` ones, each `status=kept` and not forgotten, newest `updatedAt` first within each part. One budget of 4,000 characters for the whole block, header included. Lines are added in that order and the block stops at the first entry that does not fit, so a later (older or `shared`) entry never takes the place of one before it, and no line is cut (`prompt_section`).
 
-Both blocks have one line per item `[kind] text`, newest `updatedAt` first. A bro never gets another bro's memories.
+Both blocks have one line per item `[kind] text`. A bro never gets another bro's memories.
 
 ---
 
 ## Skills
 
-`Skill`: `{"id","scope","slug","title","instruction","source","status","createdAt","updatedAt","confirmId"?}`. `scope`, `source`, `status` and `confirmId` are the same as for memories. Code: `host/src/skills.rs`.
+`Skill`: `{"id","scope","slug","title","instruction","source","status","createdAt","updatedAt","confirmId"?}`. `scope`, `source`, `status` and `confirmId` are the same as for memories, except that skills do not take `shared` (400 「scope 只能是 user 或 bot:<botId>」 `bad_scope`, also for `?scope=shared`). Code: `host/src/skills.rs`.
 
 - `slug`: lowercase letters, digits and single hyphens, not starting or ending with a hyphen, at most 64 characters (`robroz_contract::parse_skill_slug`). This is the skill's identity and cannot be changed.
 - `title`: at most 80 characters; `instruction`: at most 8,000 characters. Both are trimmed and must be non-empty.
@@ -1194,7 +1202,7 @@ A bro cannot write a memory or skill directly; it can only propose, and a person
 
 - **How to propose:** a line in the prompt or the model reply, `robroz-memory:{"kind":"habit","text":"周报用中文","scope":"user"}`, or `robroz-skill:{"slug":"weekly-report","title":"写周报","instruction":"先列三点","scope":"user"}`. `scope` may be omitted; it defaults to `bot:<assignee>`. The runner writes them to the group folder as `tasks/{taskId}/proposals.jsonl`; these lines do not go into `result.txt`.
 - **When they are collected:** when the task is `done` with no `failure`, the host reads this file and then deletes it. Each item is stored as a memory or skill with `source=bot`, `status=pending`, and a `confirm` card is issued.
-- **Memory proposals always land in the proposing bro's own scope** `bot:<assignee>`, whatever `scope` the line names. A memory proposal with `scope` `user` is not rejected; it is stored as `bot:<assignee>`, and its confirm card shows it as that bro's memory. A memory proposal that names another existing bro is stored as `bot:<assignee>` too. A bad `scope` (bad format or unknown bro) is still skipped. The stored memory's `sourceTaskId` is the task that proposed it. Skill proposals keep the old rule: the `scope` on the line is used, `user` included.
+- **Memory proposals always land in the proposing bro's own scope** `bot:<assignee>`, whatever `scope` the line names (`user` and `shared` included). A memory proposal with `scope` `user` or `shared` is not rejected; it is stored as `bot:<assignee>`, and its confirm card shows it as that bro's memory. A memory proposal that names another existing bro is stored as `bot:<assignee>` too. A bad `scope` (bad format or unknown bro) is still skipped. The stored memory's `sourceTaskId` is the task that proposed it. Skill proposals keep the old rule: the `scope` on the line is used, `user` included.
 - **What is not collected:** bad JSON, an unknown `type`, illegal fields, a bad `scope` or a missing bro; a memory with the same `scope`, `kind` and text (consecutive whitespace counts as one) that already exists and has not been forgotten (any status); a skill with the same `slug` that already exists and has not been forgotten. At most 20 items are collected per task (`PROPOSALS_PER_TASK_MAX`).
 - **Answering:** `POST /api/approvals/{confirmId}/approve` (becomes `kept`) or `/deny` (becomes `rejected`). The body, `answeredBy` and 404 「审批卡不存在」 are the same as for an approval card, and only the bro's owner may answer (403 `approval_forbidden`, `reason` `not_owner`; in v0.2 every caller is `local-admin`). An already answered confirm card still returns 409 「已经答过了」. This is the only way to change `status`.
 - Confirm cards live in the same table as approval cards, but they only appear as a `confirm` event and do not affect a status card's `waitingFor`. A new card counts as one unread.

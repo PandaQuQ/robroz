@@ -9,9 +9,10 @@
 //!
 //! `scope` is `user`, the personal profile library ("about me": basic
 //! information about the person, read by every bro, written only by a person,
-//! only `kind = profile`, at most [`PROFILE_MEMORY_MAX`] characters), or
-//! `bot:<botId>` (one existing bro's own memory); parsing lives in
-//! [`MemoryScope::parse`].
+//! only `kind = profile`, at most [`PROFILE_MEMORY_MAX`] characters),
+//! `shared` (something every bro remembers, any kind, stored once, written by
+//! a person), or `bot:<botId>` (one existing bro's own memory); parsing lives
+//! in [`MemoryScope::parse`].
 //!
 //! A bro's proposals arrive as `pending` (`source=bot`) with a `confirm` card
 //! (see [`crate::proposals`]); `confirmId` names that card while it is open.
@@ -19,8 +20,8 @@
 //! changes `status`. Forgetting a pending memory closes its card as denied.
 //!
 //! When a task starts and a model is configured, [`prompt_sections`] appends
-//! the profile library (`About the user:`) and the bro's own memories
-//! (`You remember:`) to the system prompt.
+//! the profile library (`About the user:`) and then the bro's own memories
+//! followed by the `shared` ones (`You remember:`) to the system prompt.
 
 use crate::extract::Json;
 use crate::extract::{Path as AxumPath, Query};
@@ -29,8 +30,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use robroz_contract::{
-    ConfirmSubject, CreateMemory, Memories, Memory, MemoryKind, MemoryScope, MemorySource,
-    MemoryStatus, UpdateMemory, MEMORY_TEXT_MAX,
+    CreateMemory, Memories, Memory, MemoryKind, MemoryScope, MemorySource, MemoryStatus,
+    UpdateMemory, MEMORY_TEXT_MAX,
 };
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
@@ -74,18 +75,23 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     split_profile_library(conn)
 }
 
-const SPLIT_PROFILE: &str = "split_user_scope_non_profile_to_bros";
+const SPLIT_PROFILE: &str = "split_profile_library";
 
-/// One-time move (PM decision): every not-yet-forgotten memory with `scope =
-/// user` and a kind other than `profile` is copied to each bro as
-/// `bot:<id>`, with the same kind, text, source, status, timestamps and
-/// `sourceTaskId` and a new id, and the original is soft-deleted
-/// (`forgotten_at`). A pending original's open confirm card is pointed at the
-/// copy of the bro that raised it, so it can still be answered; every other
-/// bro's copy of a pending memory gets its own copy of that card, in the same
-/// group. Recorded in `memory_migrations`, so it runs once. While there is no
-/// bro to copy to, nothing changes and it is not recorded: it runs on a later
-/// start, once a bro exists.
+/// One-time move (PM decision, 2026-12-12) of every not-yet-forgotten memory
+/// with `scope = user` and a kind other than `profile`. Nothing is copied:
+/// each row is moved in place, keeping its id, so any open confirm card still
+/// points at it and no card is created.
+///
+/// - `source = bot` with a confirm card (`approvals.subject_kind = memory`;
+///   the row stays after the card is answered) whose bro still exists: it
+///   becomes that bro's own memory, `bot:<approvals.bot_id>`, and
+///   `sourceTaskId` is taken from `approvals.task_id` (kept as it was when the
+///   card has none).
+/// - `source = user`, or a `bot` row with no card or whose bro is gone: it
+///   becomes one `shared` memory, read by every bro.
+///
+/// `updatedAt` is not touched. Recorded in `memory_migrations`, so it runs
+/// once, on the first start with this version, whether or not a bro exists.
 fn split_profile_library(conn: &Connection) -> rusqlite::Result<()> {
     let done = conn
         .query_row(
@@ -99,81 +105,56 @@ fn split_profile_library(conn: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
-    let bots: Vec<String> = {
-        let mut stmt = tx.prepare("SELECT id FROM bots ORDER BY rowid")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let originals: Vec<(String, String)> = {
+    let rows: Vec<(String, String)> = {
         let mut stmt = tx.prepare(
-            "SELECT id, status FROM memories
+            "SELECT id, source FROM memories
              WHERE scope = 'user' AND kind <> 'profile' AND forgotten_at IS NULL
              ORDER BY rowid",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    if bots.is_empty() && !originals.is_empty() {
-        return Ok(());
-    }
-    let now = crate::now_rfc3339();
-    for (original, status) in &originals {
-        let cards: Vec<(String, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT id, bot_id FROM approvals
-                 WHERE subject_kind = 'memory' AND subject_id = ?1 AND decision IS NULL
-                 ORDER BY created_at, rowid",
-            )?;
-            let rows = stmt.query_map([original], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
+    for (id, source) in &rows {
+        let proposer = if source == MemorySource::Bot.as_str() {
+            proposer_of(&tx, id)?
+        } else {
+            None
         };
-        let card_owner = cards.first().map(|(_, bot)| bot.clone());
-        for bot in &bots {
-            let copy = crate::new_id();
-            tx.execute(
-                "INSERT INTO memories (id, scope, kind, text, source, status, created_at, updated_at,
-                                       forgotten_at, source_task_id)
-                 SELECT ?1, ?2, kind, text, source, status, created_at, updated_at, NULL, source_task_id
-                 FROM memories WHERE id = ?3",
-                params![copy, MemoryScope::for_bot(bot).to_string(), original],
-            )?;
-            if status != MemoryStatus::Pending.as_str() {
-                continue;
-            }
-            for (card, _) in &cards {
-                if card_owner.as_deref() == Some(bot.as_str()) {
-                    tx.execute(
-                        "UPDATE approvals SET subject_id = ?2 WHERE id = ?1",
-                        params![card, copy],
-                    )?;
-                } else {
-                    tx.execute(
-                        "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision,
-                                                created_at, answered_at, answered_by, task_id, intent_hash,
-                                                subject_kind, subject_id)
-                         SELECT ?1, group_id, ?2, action, summary, path, decision,
-                                created_at, answered_at, answered_by, task_id, intent_hash,
-                                subject_kind, ?3
-                         FROM approvals WHERE id = ?4",
-                        params![crate::new_id(), bot, copy, card],
-                    )?;
-                }
-            }
-        }
-        tx.execute(
-            "UPDATE memories SET forgotten_at = ?2 WHERE id = ?1",
-            params![original, now],
-        )?;
-        // A pending original whose card belongs to no existing bro keeps no
-        // open card: nothing is left asking about a forgotten memory.
-        crate::proposals::close_for_forgotten(&tx, ConfirmSubject::Memory, original, &now)?;
+        match proposer {
+            Some((bot, task)) => tx.execute(
+                "UPDATE memories SET scope = ?2, source_task_id = COALESCE(?3, source_task_id)
+                 WHERE id = ?1",
+                params![id, MemoryScope::for_bot(&bot).to_string(), task],
+            )?,
+            None => tx.execute(
+                "UPDATE memories SET scope = ?2 WHERE id = ?1",
+                params![id, MemoryScope::Shared.to_string()],
+            )?,
+        };
     }
     tx.execute(
         "INSERT INTO memory_migrations (name, applied_at) VALUES (?1, ?2)",
-        params![SPLIT_PROFILE, now],
+        params![SPLIT_PROFILE, crate::now_rfc3339()],
     )?;
     tx.commit()
 }
+
+/// The bro that proposed memory `id` and the task it did so in, from the
+/// first confirm card about it (answered or not). `None` when there is no
+/// card or that bro no longer exists.
+fn proposer_of(conn: &Connection, id: &str) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    conn.query_row(
+        "SELECT a.bot_id, a.task_id, b.id IS NOT NULL FROM approvals a
+         LEFT JOIN bots b ON b.id = a.bot_id
+         WHERE a.subject_kind = 'memory' AND a.subject_id = ?1
+         ORDER BY a.created_at, a.rowid LIMIT 1",
+        [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get::<_, bool>(2)?)),
+    )
+    .optional()
+    .map(|card| card.and_then(|(bot, task, exists)| exists.then_some((bot, task))))
+}
+
 /// Newest change first; rowid breaks ties within the same millisecond.
 const ORDER: &str = "ORDER BY updated_at DESC, rowid DESC";
 
@@ -243,6 +224,16 @@ pub(crate) fn profile_kept(conn: &Connection) -> rusqlite::Result<Vec<Memory>> {
         "{SELECT} WHERE scope = 'user' AND status = 'kept' AND forgotten_at IS NULL {ORDER}"
     ))?;
     let rows = stmt.query_map([], from_row)?;
+    rows.collect()
+}
+
+/// Kept, not forgotten `shared` memories, read by every bro. Newest
+/// `updatedAt` first.
+pub(crate) fn shared_kept(conn: &Connection) -> rusqlite::Result<Vec<Memory>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} WHERE scope = ?1 AND status = 'kept' AND forgotten_at IS NULL {ORDER}"
+    ))?;
+    let rows = stmt.query_map([MemoryScope::Shared.to_string()], from_row)?;
     rows.collect()
 }
 
@@ -320,12 +311,16 @@ fn section_with(
 }
 
 /// Both memory paragraphs for the bro running a task: the personal profile
-/// library first, then the bro's own memories, separated by a blank line.
-/// `None` when there is nothing to add.
+/// library first, then `You remember:` with the bro's own memories followed
+/// by the `shared` ones (each part newest-first, one
+/// [`MEMORY_PROMPT_MAX`] budget, stopping at the first entry that does not
+/// fit), separated by a blank line. `None` when there is nothing to add.
 pub(crate) fn prompt_sections(conn: &Connection, bot_id: &str) -> rusqlite::Result<Option<String>> {
+    let mut remembered = kept_for(conn, bot_id)?;
+    remembered.extend(shared_kept(conn)?);
     let parts: Vec<String> = [
         profile_prompt_section(&profile_kept(conn)?),
-        prompt_section(&kept_for(conn, bot_id)?),
+        prompt_section(&remembered),
     ]
     .into_iter()
     .flatten()
@@ -422,15 +417,26 @@ pub(crate) fn has_live_duplicate(
     Ok(false)
 }
 
+/// Which scopes a write accepts. `shared` is for memories only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeFor {
+    Memory,
+    Skill,
+}
+
 /// Parse a scope and make sure a `bot:` scope names a bro that exists.
-/// `Ok(Err(msg))` is a 400.
+/// `shared` is accepted for [`ScopeFor::Memory`] only. `Ok(Err(msg))` is a 400.
 pub(crate) fn checked_scope(
     conn: &Connection,
     raw: &str,
+    target: ScopeFor,
 ) -> rusqlite::Result<Result<String, &'static str>> {
     let Some(scope) = MemoryScope::parse(raw) else {
         return Ok(Err(BAD_SCOPE));
     };
+    if scope == MemoryScope::Shared && target != ScopeFor::Memory {
+        return Ok(Err(BAD_SCOPE));
+    }
     if let MemoryScope::Bot(id) = &scope {
         let exists = conn
             .query_row(
@@ -523,7 +529,7 @@ pub(crate) async fn create_memory(
     };
     let conn = lock_db(&state);
     let result = (|| {
-        let scope = match checked_scope(&conn, &body.scope)? {
+        let scope = match checked_scope(&conn, &body.scope, ScopeFor::Memory)? {
             Ok(scope) => scope,
             Err(msg) => return Ok(Err(msg)),
         };
@@ -586,7 +592,7 @@ pub(crate) async fn update_memory(
         };
         let scope = match body.scope.as_deref() {
             None => current.scope.clone(),
-            Some(raw) => match checked_scope(&conn, raw)? {
+            Some(raw) => match checked_scope(&conn, raw, ScopeFor::Memory)? {
                 Ok(scope) => scope,
                 Err(msg) => return Ok(Err((StatusCode::BAD_REQUEST, msg))),
             },
@@ -1194,7 +1200,7 @@ mod scope_tests {
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
-    use super::{profile_prompt_section, PROFILE_MEMORY_MAX};
+    use super::{profile_prompt_section, prompt_sections, PROFILE_MEMORY_MAX};
 
     fn temp_path(ext: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -1451,138 +1457,30 @@ mod scope_tests {
         }
     }
 
-    fn rows(db: &PathBuf) -> Vec<(String, String, String, String, Option<String>)> {
-        let conn = Connection::open(db).unwrap();
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, scope, kind, status, forgotten_at FROM memories ORDER BY scope, id",
-            )
-            .unwrap();
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })
-            .unwrap();
-        rows.collect::<rusqlite::Result<_>>().unwrap()
-    }
-
-    #[tokio::test]
-    async fn migration_copies_non_profile_about_me_rows_to_each_bro_once() {
-        let db = temp_path("db");
-        let app = app_on(&db);
-        let ada = new_bro(&app, "Ada").await;
-        let bob = new_bro(&app, "Bob").await;
-        drop(app);
-        seed_old_rows(
-            &db,
-            &[
-                ("habit", "habit", "kept", "user"),
-                ("project", "project", "rejected", "bot"),
-                ("profile", "profile", "kept", "user"),
-                ("gone", "habit", "kept", "user"),
-            ],
-        );
-        Connection::open(&db)
+    fn scope_of(db: &PathBuf, id: &str) -> (String, Option<String>, String, Option<String>) {
+        Connection::open(db)
             .unwrap()
-            .execute(
-                "UPDATE memories SET forgotten_at = '2026-01-03T00:00:00.000Z' WHERE id = 'gone'",
-                [],
-            )
-            .unwrap();
-
-        let app = app_on(&db);
-        let after = rows(&db);
-        let copies_of = |text: &str| -> Vec<(String, String, Option<String>)> {
-            let conn = Connection::open(&db).unwrap();
-            let mut stmt = conn
-                .prepare("SELECT scope, status, forgotten_at FROM memories WHERE text = ?1 AND id <> ?1 ORDER BY scope")
-                .unwrap();
-            let r = stmt
-                .query_map([text], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap();
-            r.collect::<rusqlite::Result<_>>().unwrap()
-        };
-        let mut expected_scopes = vec![format!("bot:{ada}"), format!("bot:{bob}")];
-        expected_scopes.sort();
-        let habit = copies_of("habit");
-        assert_eq!(
-            habit.iter().map(|c| c.0.clone()).collect::<Vec<_>>(),
-            expected_scopes
-        );
-        assert!(habit.iter().all(|c| c.1 == "kept" && c.2.is_none()));
-        let project = copies_of("project");
-        assert_eq!(project.len(), 2);
-        assert!(project.iter().all(|c| c.1 == "rejected"), "status kept");
-        let forgotten = |id: &str| {
-            after
-                .iter()
-                .find(|r| r.0 == id)
-                .map(|r| r.4.is_some())
-                .unwrap()
-        };
-        assert!(
-            forgotten("habit") && forgotten("project"),
-            "originals soft-deleted"
-        );
-        assert!(!forgotten("profile"), "profile stays in about me");
-        // Timestamps are kept on the copies.
-        let conn = Connection::open(&db).unwrap();
-        let stamps: (String, String) = conn
             .query_row(
-                "SELECT created_at, updated_at FROM memories WHERE text = 'habit' AND id <> 'habit' LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                "SELECT scope, source_task_id, updated_at, forgotten_at FROM memories WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .unwrap();
-        assert_eq!(
-            stamps,
-            (
-                "2026-01-01T00:00:00.000Z".to_string(),
-                "2026-01-02T00:00:00.000Z".to_string()
-            )
-        );
-        drop(conn);
-        drop(app);
+            .unwrap()
+    }
 
-        // Running again copies nothing more.
-        let count = rows(&db).len();
-        let app = app_on(&db);
-        assert_eq!(rows(&db).len(), count);
-        // And a new bro created later does not get old copies.
-        new_bro(&app, "Cat").await;
-        drop(app);
-        let _ = app_on(&db);
-        assert_eq!(rows(&db).len(), count);
+    fn count(db: &PathBuf, sql: &str) -> i64 {
+        Connection::open(db)
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
     }
 
     #[tokio::test]
-    async fn migration_waits_for_a_bro_and_moves_pending_cards_to_the_copies() {
+    async fn migration_moves_rows_in_place_to_their_proposer_or_to_shared() {
         let db = temp_path("db");
-        let app = app_on(&db);
-        drop(app);
-        seed_old_rows(&db, &[("pending-habit", "habit", "pending", "bot")]);
-        // No bro yet: nothing moves and the migration is not recorded.
-        let app = app_on(&db);
-        drop(app);
-        let conn = Connection::open(&db).unwrap();
-        let recorded: i64 = conn
-            .query_row("SELECT COUNT(*) FROM memory_migrations", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(recorded, 0);
-        let forgotten: Option<String> = conn
-            .query_row(
-                "SELECT forgotten_at FROM memories WHERE id = 'pending-habit'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(forgotten.is_none());
-        drop(conn);
-
         let app = app_on(&db);
         let ada = new_bro(&app, "Ada").await;
         let bob = new_bro(&app, "Bob").await;
-        // A confirm card raised by Ada for the old pending memory.
         let (status, group) = send(
             &app,
             "POST",
@@ -1592,42 +1490,279 @@ mod scope_tests {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{group}");
         let group_id = group["id"].as_str().unwrap().to_string();
+        drop(app);
+        seed_old_rows(
+            &db,
+            &[
+                ("pending-habit", "habit", "pending", "bot"),
+                ("kept-project", "project", "kept", "bot"),
+                ("mine", "habit", "kept", "user"),
+                ("no-card", "habit", "kept", "bot"),
+                ("bro-gone", "project", "pending", "bot"),
+                ("profile", "profile", "kept", "user"),
+                ("gone", "habit", "kept", "user"),
+            ],
+        );
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "UPDATE memories SET forgotten_at = '2026-01-03T00:00:00.000Z' WHERE id = 'gone'",
+                [],
+            )
+            .unwrap();
+            // Ada's open card, Bob's answered card, and an open card from a
+            // bro that no longer exists.
+            for (card, bot, decision, task, subject) in [
+                ("card-ada", ada.as_str(), None, "t-ada", "pending-habit"),
+                (
+                    "card-bob",
+                    bob.as_str(),
+                    Some("approved"),
+                    "t-bob",
+                    "kept-project",
+                ),
+                ("card-gone", "bot-gone", None, "t-gone", "bro-gone"),
+            ] {
+                conn.execute(
+                    "INSERT INTO approvals (id, group_id, bot_id, action, summary, decision, created_at,
+                                            task_id, subject_kind, subject_id)
+                     VALUES (?1, ?2, ?3, 'confirm', ?5, ?4, '2026-01-01T00:00:00.000Z', ?6, 'memory', ?5)",
+                    rusqlite::params![card, group_id, bot, decision, subject, task],
+                )
+                .unwrap();
+            }
+        }
+        let memories_before = count(&db, "SELECT COUNT(*) FROM memories");
+        let cards_before = count(&db, "SELECT COUNT(*) FROM approvals");
+
+        let app = app_on(&db);
+        // Moved in place: same ids, nothing copied, no card added.
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM memories"), memories_before);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM approvals"), cards_before);
+        let old_updated = "2026-01-02T00:00:00.000Z".to_string();
+        assert_eq!(
+            scope_of(&db, "pending-habit"),
+            (
+                format!("bot:{ada}"),
+                Some("t-ada".into()),
+                old_updated.clone(),
+                None
+            ),
+            "a pending bro row moves to its proposer with its task"
+        );
+        assert_eq!(
+            scope_of(&db, "kept-project"),
+            (
+                format!("bot:{bob}"),
+                Some("t-bob".into()),
+                old_updated.clone(),
+                None
+            ),
+            "a kept bro row moves to its proposer only"
+        );
+        for id in ["mine", "no-card", "bro-gone"] {
+            assert_eq!(
+                scope_of(&db, id),
+                ("shared".to_string(), None, old_updated.clone(), None),
+                "{id} becomes one shared row"
+            );
+        }
+        assert_eq!(
+            scope_of(&db, "profile").0,
+            "user",
+            "profile stays in about me"
+        );
+        assert_eq!(
+            scope_of(&db, "gone").0,
+            "user",
+            "forgotten rows are left alone"
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM memories WHERE text = 'mine'"),
+            1,
+            "a person's row is never copied"
+        );
+
+        // The open cards still point at the same memories.
+        let pending = list(&app, "?status=pending").await;
+        let card_of = |id: &str| {
+            pending
+                .iter()
+                .find(|m| m["id"] == id)
+                .map(|m| m["confirmId"].clone())
+                .unwrap()
+        };
+        assert_eq!(card_of("pending-habit"), "card-ada");
+        assert_eq!(card_of("bro-gone"), "card-gone");
+        let ids = |memories: Vec<Value>| -> Vec<String> {
+            memories
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            ids(list(&app, &format!("?scope=bot:{ada}")).await),
+            ["pending-habit"]
+        );
+        assert_eq!(
+            ids(list(&app, &format!("?scope=bot:{bob}")).await),
+            ["kept-project"]
+        );
+        let mut shared = ids(list(&app, "?scope=shared").await);
+        shared.sort();
+        assert_eq!(shared, ["bro-gone", "mine", "no-card"]);
+    }
+
+    #[tokio::test]
+    async fn migration_runs_once_without_waiting_for_a_bro() {
+        let db = temp_path("db");
+        drop(app_on(&db));
+        seed_old_rows(&db, &[("habit", "habit", "kept", "user")]);
+        // No bro exists: it runs anyway and is recorded.
+        drop(app_on(&db));
+        assert_eq!(scope_of(&db, "habit").0, "shared");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM memory_migrations WHERE name = 'split_profile_library'"
+            ),
+            1
+        );
+        // A later start does not run it again.
         Connection::open(&db)
             .unwrap()
             .execute(
-                "INSERT INTO approvals (id, group_id, bot_id, action, summary, decision, created_at,
-                                        subject_kind, subject_id)
-                 VALUES ('card-ada', ?1, ?2, 'confirm', 'pending-habit', NULL, '2026-01-01T00:00:00.000Z',
-                         'memory', 'pending-habit')",
-                rusqlite::params![group_id, ada],
+                "INSERT INTO memories (id, scope, kind, text, source, status, created_at, updated_at)
+                 VALUES ('late', 'user', 'habit', 'late', 'user', 'kept', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+                [],
             )
             .unwrap();
-        drop(app);
-
         let app = app_on(&db);
-        let pending = list(&app, "?status=pending").await;
-        assert_eq!(pending.len(), 2, "{pending:?}");
-        let mut scopes: Vec<String> = pending
-            .iter()
-            .map(|m| m["scope"].as_str().unwrap().to_string())
-            .collect();
-        scopes.sort();
-        let mut expected = vec![format!("bot:{ada}"), format!("bot:{bob}")];
-        expected.sort();
-        assert_eq!(scopes, expected);
-        for memory in &pending {
-            assert!(
-                memory["confirmId"].is_string(),
-                "each pending copy has an open card: {memory}"
-            );
+        new_bro(&app, "Ada").await;
+        drop(app);
+        drop(app_on(&db));
+        assert_eq!(scope_of(&db, "late").0, "user");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM memory_migrations"), 1);
+    }
+
+    #[tokio::test]
+    async fn shared_scope_takes_any_kind_and_has_no_profile_budget() {
+        let db = temp_path("db");
+        let app = app_on(&db);
+        let ada = new_bro(&app, "Ada").await;
+        // Fill the profile library to its budget first.
+        let (status, _) = post_memory(&app, "user", "profile", &"字".repeat(1000)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        for kind in ["profile", "habit", "project"] {
+            let (status, memory) = post_memory(&app, "shared", kind, &"共".repeat(2000)).await;
+            assert_eq!(status, StatusCode::CREATED, "{memory}");
+            assert_eq!(memory["scope"], "shared");
+            assert_eq!(memory["source"], "user");
+            assert_eq!(memory["status"], "kept");
         }
-        let ada_copy = pending
-            .iter()
-            .find(|m| m["scope"] == format!("bot:{ada}"))
+        assert_eq!(list(&app, "?scope=shared").await.len(), 3);
+
+        // PATCH into and out of shared.
+        let (_, own) = post_memory(&app, &format!("bot:{ada}"), "habit", "周报用中文").await;
+        let uri = format!("/api/memories/{}", own["id"].as_str().unwrap());
+        let (status, moved) = send(&app, "PATCH", &uri, Some(json!({ "scope": "shared" }))).await;
+        assert_eq!(status, StatusCode::OK, "{moved}");
+        assert_eq!(moved["scope"], "shared");
+        assert_eq!(moved["id"], own["id"]);
+        let (status, error) = send(&app, "PATCH", &uri, Some(json!({ "scope": "user" }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            error["code"], "profile_scope_kind",
+            "about me still takes only profile"
+        );
+        let (status, error) = send(
+            &app,
+            "PATCH",
+            &uri,
+            Some(json!({ "scope": "user", "kind": "profile" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            error["code"], "profile_memory_full",
+            "about me is still full"
+        );
+        let (status, back) = send(
+            &app,
+            "PATCH",
+            &uri,
+            Some(json!({ "scope": format!("bot:{ada}") })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{back}");
+
+        // Skills do not take shared.
+        let (status, error) = send(
+            &app,
+            "POST",
+            "/api/skills",
+            Some(json!({ "scope": "shared", "slug": "x", "title": "X", "instruction": "do x" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(error["code"], "bad_scope");
+        let (status, _) = send(&app, "GET", "/api/skills?scope=shared", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn you_remember_has_own_then_shared_within_one_budget() {
+        let db = temp_path("db");
+        drop(app_on(&db));
+        let conn = Connection::open(&db).unwrap();
+        let insert = |id: &str, scope: &str, text: &str, at: &str| {
+            conn.execute(
+                "INSERT INTO memories (id, scope, kind, text, source, status, created_at, updated_at)
+                 VALUES (?1, ?2, 'habit', ?3, 'user', 'kept', ?4, ?4)",
+                rusqlite::params![id, scope, text, at],
+            )
+            .unwrap();
+        };
+        insert("p", "user", "我叫 Panda", "2026-01-01T00:00:00.000Z");
+        insert("shared-old", "shared", "共享旧", "2026-01-01T00:00:01.000Z");
+        insert("ada-old", "bot:ada", "Ada 旧", "2026-01-01T00:00:02.000Z");
+        insert("shared-new", "shared", "共享新", "2026-01-01T00:00:03.000Z");
+        insert("ada-new", "bot:ada", "Ada 新", "2026-01-01T00:00:04.000Z");
+        insert("bob", "bot:bob", "Bob 的", "2026-01-01T00:00:05.000Z");
+        conn.execute("UPDATE memories SET kind = 'profile' WHERE id = 'p'", [])
             .unwrap();
         assert_eq!(
-            ada_copy["confirmId"], "card-ada",
-            "Ada's card follows her copy"
+            prompt_sections(&conn, "ada").unwrap().unwrap(),
+            "About the user:\n[profile] 我叫 Panda\n\nYou remember:\n[habit] Ada 新\n[habit] Ada 旧\n[habit] 共享新\n[habit] 共享旧",
+            "own first, then shared, newest-first within each"
         );
+        assert_eq!(
+            prompt_sections(&conn, "carol").unwrap().unwrap(),
+            "About the user:\n[profile] 我叫 Panda\n\nYou remember:\n[habit] 共享新\n[habit] 共享旧",
+            "every bro reads shared"
+        );
+
+        // One 4000-character budget: a long own memory leaves no room for the
+        // newest shared one, and the older shared one is not used in its place.
+        conn.execute(
+            "UPDATE memories SET text = ?1 WHERE id = 'ada-new'",
+            ["长".repeat(3000)],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE memories SET text = ?1 WHERE id = 'shared-new'",
+            ["共".repeat(990)],
+        )
+        .unwrap();
+        let section = prompt_sections(&conn, "ada").unwrap().unwrap();
+        let remembered = section.split("\n\n").nth(1).unwrap();
+        assert_eq!(
+            remembered,
+            format!(
+                "You remember:\n[habit] {}\n[habit] Ada 旧",
+                "长".repeat(3000)
+            )
+        );
+        assert!(remembered.chars().count() <= super::MEMORY_PROMPT_MAX);
     }
 }

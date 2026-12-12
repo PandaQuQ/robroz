@@ -846,29 +846,59 @@ impl MemoryStatus {
     }
 }
 
-/// Who a memory is for. On the wire it is a string: `user` (every bro) or
-/// `bot:<botId>` (only that bro). Parse with [`MemoryScope::parse`]; later
-/// scopes (e.g. `group:<id>`) are added here only.
+/// Who a memory is for. On the wire it is a string: `user` (the personal
+/// profile library, read by every bro), `shared` (a memory every bro
+/// remembers, stored once) or `bot:<botId>` (only that bro). Skills use
+/// `user` and `bot:<botId>` only.
+///
+/// [`MemoryScope::parse`] is strict and is what the host validates writes
+/// with. Readers use [`MemoryScope::from_wire`] or serde instead: a scope
+/// string this version does not know (a later scope such as `group:<id>`)
+/// becomes [`MemoryScope::Other`] with the raw value, never an error, and
+/// is written back unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MemoryScope {
     User,
     Bot(String),
+    /// v0.3: one memory for every bro, stored once. Any kind; it does not
+    /// count against the profile budget.
+    Shared,
+    /// A scope string this version does not know, kept as it came. Only
+    /// produced by [`MemoryScope::from_wire`] and deserialisation, never by
+    /// [`MemoryScope::parse`]. Show the raw value; do not write it back as a
+    /// new scope.
+    Other(String),
 }
 
 impl MemoryScope {
     pub const BOT_PREFIX: &'static str = "bot:";
 
-    /// Trims surrounding whitespace. `bot:` needs a non-empty id without whitespace.
+    /// Trims surrounding whitespace. `bot:` needs a non-empty id without
+    /// whitespace. Unknown scopes are `None`.
     pub fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim();
         if raw == "user" {
             return Some(MemoryScope::User);
+        }
+        if raw == "shared" {
+            return Some(MemoryScope::Shared);
         }
         let id = raw.strip_prefix(Self::BOT_PREFIX)?;
         if id.is_empty() || id.chars().any(char::is_whitespace) {
             return None;
         }
         Some(MemoryScope::Bot(id.to_string()))
+    }
+
+    /// Tolerant reading of a wire value: a known scope written exactly as
+    /// [`Display`](std::fmt::Display) writes it becomes that variant; anything
+    /// else becomes [`MemoryScope::Other`] with the raw string, so
+    /// `from_wire(s).to_string() == s` for every `s`.
+    pub fn from_wire(raw: &str) -> Self {
+        match Self::parse(raw) {
+            Some(scope) if scope.to_string() == raw => scope,
+            _ => MemoryScope::Other(raw.to_string()),
+        }
     }
 
     pub fn for_bot(bot_id: &str) -> Self {
@@ -880,8 +910,24 @@ impl std::fmt::Display for MemoryScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MemoryScope::User => f.write_str("user"),
+            MemoryScope::Shared => f.write_str("shared"),
             MemoryScope::Bot(id) => write!(f, "{}{id}", Self::BOT_PREFIX),
+            MemoryScope::Other(raw) => f.write_str(raw),
         }
+    }
+}
+
+impl Serialize for MemoryScope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+/// Never fails on a string: unknown values become [`MemoryScope::Other`].
+impl<'de> Deserialize<'de> for MemoryScope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(MemoryScope::from_wire(&raw))
     }
 }
 
@@ -909,6 +955,13 @@ pub struct Memory {
     /// rows from before this field. Absent otherwise, so old JSON is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_task_id: Option<String>,
+}
+
+impl Memory {
+    /// `scope` read tolerantly: see [`MemoryScope::from_wire`].
+    pub fn scope_kind(&self) -> MemoryScope {
+        MemoryScope::from_wire(&self.scope)
+    }
 }
 
 /// `GET /api/memories`, newest `updatedAt` first.
@@ -1728,7 +1781,11 @@ mod tests {
             MemoryScope::parse("bot:b1"),
             Some(MemoryScope::Bot("b1".into()))
         );
-        for bad in ["", "users", "bot:", "bot: x", "group:g1", "User", "bot"] {
+        assert_eq!(MemoryScope::parse("shared"), Some(MemoryScope::Shared));
+        assert_eq!(MemoryScope::Shared.to_string(), "shared");
+        for bad in [
+            "", "users", "bot:", "bot: x", "group:g1", "User", "bot", "Shared",
+        ] {
             assert_eq!(MemoryScope::parse(bad), None, "{bad:?}");
         }
         assert_eq!(MemoryScope::Bot("b1".into()).to_string(), "bot:b1");
