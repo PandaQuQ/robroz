@@ -1765,4 +1765,45 @@ mod scope_tests {
         );
         assert!(remembered.chars().count() <= super::MEMORY_PROMPT_MAX);
     }
+
+    #[tokio::test]
+    async fn rows_with_an_unknown_scope_are_listed_with_the_raw_string() {
+        let db = temp_path("db");
+        let app = app_on(&db);
+        let (status, _) = post_memory(&app, "shared", "habit", "大家都记得").await;
+        assert_eq!(status, StatusCode::CREATED);
+        // A row from a later version, with a scope this one does not parse.
+        Connection::open(&db)
+            .unwrap()
+            .execute(
+                "INSERT INTO memories (id, scope, kind, text, source, status, created_at, updated_at)
+                 VALUES ('later', 'group:g1', 'habit', '以后的', 'user', 'kept', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(robroz_contract::MemoryScope::parse("group:g1"), None);
+        let all = list(&app, "").await;
+        let later = all
+            .iter()
+            .find(|m| m["id"] == "later")
+            .expect("an unparsed scope does not drop the row");
+        assert_eq!(later["scope"], "group:g1", "shown as the raw string");
+        let shared = all.iter().find(|m| m["scope"] == "shared").unwrap();
+        // Both deserialise into Memory and serialise back unchanged.
+        for wire in [later, shared] {
+            let memory: robroz_contract::Memory = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(&serde_json::to_value(&memory).unwrap(), wire);
+            assert_eq!(memory.scope_kind().to_string(), memory.scope);
+        }
+        // Forgetting and editing its text still work on it.
+        let (status, edited) = send(
+            &app,
+            "PATCH",
+            "/api/memories/later",
+            Some(json!({ "text": "改过" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{edited}");
+        assert_eq!(edited["scope"], "group:g1");
+    }
 }
