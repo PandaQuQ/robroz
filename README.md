@@ -111,6 +111,7 @@ Repository docs are the contract; when another source disagrees, this repository
 | [docs/permissions.md](docs/permissions.md) | Permission tiers, approvals, takeover, `failure` |
 | [docs/design/auto-review.md](docs/design/auto-review.md) | Auto-review and allow rules |
 | [docs/memory-and-skills.md](docs/memory-and-skills.md) | Memory, skills, confirm cards |
+| [docs/persistence.md](docs/persistence.md) | Where data is stored, what survives a restart or a deleted group, backup and rollback |
 | [docs/search-and-mcp.md](docs/search-and-mcp.md) | Web search and MCP |
 | [client.md](https://github.com/PandaQuQ/robroz-client/blob/main/docs/client.md) | Client UI behaviour, in the client repository |
 | [docs/architecture.md](docs/architecture.md) | Components, containers, theming |
