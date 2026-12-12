@@ -29,7 +29,7 @@ host 的数据在磁盘上分三处：
 | 任务和结果 | `tasks`、`deliveries`、`turns`、`follow_ups`、`router_plans`、`step_clocks` |
 | 卡片 | `approvals`（审批卡和确认卡）、`choices`、`review_rules`（放行规则） |
 | 例行任务 | `schedules` |
-| 记忆和技能 | `memories`、`skills`、`group_skills`（哪个群启用了哪些技能） |
+| 记忆和技能 | `memories`、`skills`、`group_skills`（哪个群启用了哪些技能）、`memory_migrations`（已经跑过的一次性记忆迁移） |
 | 设置 | `settings`（模型和联网搜索的设置，包括它们的密钥） |
 | MCP | `mcp_servers`（包括密钥）、`group_mcp`（哪个群启用了哪些服务器） |
 | 已读位置和实时推送 | `group_reads`、`group_changes`、`event_log_meta` |
@@ -37,6 +37,7 @@ host 的数据在磁盘上分三处：
 
 - `group_changes` 只是实时推送用的变更记录。host 每小时整理一次，每张卡只留最新一条，并删掉超过 `ROBROZ_EVENT_RETENTION_HOURS` 的行（默认 168 小时，也就是 7 天）。卡片本身还在各自的表里。
 - 启动时，host 会补上缺的表和列，原有的行不动（见 [accounts-design.md](accounts-design.md#8-迁移)）。
+- 启动时，host 还会跑一次性的记忆迁移，见[记忆](#记忆)。
 
 ### 群目录
 
@@ -78,7 +79,17 @@ host 的数据在磁盘上分三处：
 
 记忆和技能存在数据库里（`memories`、`skills`），重启不会丢。「忘掉」是软删：这一行还在，只是记下了 `forgotten_at`，任何列表都不再返回它。记忆和技能的规则（谁能写、bro 的提议怎么确认、交给模型时怎么选）见 [记忆和技能](memory-and-skills.md)。
 
-接了模型时，host 会在每个任务的 system 提示里加上记忆段和技能段（`host/src/pump.rs`）。两段都有上限：记忆 4000 个字符，技能 8000 个字符，按 Unicode 标量值算，段标题也算在里面（`host/src/memories.rs` 的 `MEMORY_PROMPT_MAX`，`host/src/skills.rs` 的 `SKILL_PROMPT_MAX`）。条目按 `updatedAt` 从新到旧取。碰到第一条放不下的，就停在这里，这一条和比它更旧的都不进提示。不会把一条截成半截。没进提示的条目还在数据库里，列表里也照样能看到。
+记忆的范围（`scope`）有三种：`user`（个人资料库，「关于我」）、`shared`（只存一份、每个 bro 都记得）、`bot:<botId>`（这个 bro 自己的）。数据库里也可能有别的字符串；这些能列出、能改，但不会进提示。规则见 [记忆和技能](memory-and-skills.md)。
+
+**一次性迁移。**带这个迁移的版本第一次启动时，host 把旧的 `scope` 为 `user`、`kind` 不是 `profile` 的记忆原地挪走：id 和时间戳不变，不复制。`source` 为 `bot`、确认卡上的 bro 还在的，挪成 `bot:<那个 bro>`，`sourceTaskId` 取卡上任务的 id。其余这类记忆都变成一条 `shared`。做完在 `memory_migrations` 里记一条 `split_profile_library`，不会再做（`host/src/memories.rs`）。迁移只改 `scope`（和 `sourceTaskId`），不删任何行。
+
+接了模型时，host 会在每个任务的 system 提示里加上记忆段和技能段（`host/src/pump.rs`、`memories::prompt_sections`）：
+
+- `About the user:` 个人资料库（`scope` 为 `user`、`kept`、没忘掉），按 `updatedAt` 从新到旧，存的 `text` 合计最多 1000 个字符（`PROFILE_MEMORY_MAX`）。
+- `You remember:` 先放这个 bro 自己的记忆（`bot:<执行者>`），再放 `shared` 的，都要 `kept`、没忘掉，两部分各自按 `updatedAt` 从新到旧。两部分共用 4000 个字符，段标题也算在里面（`MEMORY_PROMPT_MAX`）。
+- 技能段：最多 8000 个字符，段标题也算在里面（`host/src/skills.rs` 的 `SKILL_PROMPT_MAX`）。
+
+字符按 Unicode 标量值算。每一段碰到第一条放不下的，就停在这里，这一条和后面的都不进提示。不会把一条截成半截。没进提示的条目还在数据库里，列表里也照样能看到。
 
 ## 哪些不会带过去
 
