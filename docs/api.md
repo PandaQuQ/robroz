@@ -1644,7 +1644,7 @@ A `Skill` may attach read-only executable helper scripts (up to `SKILL_SCRIPTS_P
 Zero new backend endpoints; clients consume the `#266` endpoints directly using the promoted `robroz-contract` types (`GroupProtocolStatus`, `ParticipantStatusEntry`, `SetGroupLeader`):
 
 - `GET /api/groups/{id}/protocol-status`: 200 `GroupProtocolStatus` `{"groupId","leaderBotId","headSeq","participants":[{"role","state","readSeq","headSeq","unreadCount","lastTurnSeq"?}],"compact"}`.
-  - Members list renders each bro with a leader badge when `botId == leaderBotId`, its live `state` (`idle` / `running` / `waiting`), and its watermark `readSeq / headSeq` (`unreadCount` badge when `> 0`).
+  - Members list renders each bro with a leader badge when `botId == leaderBotId`, its live `state` (`active` / `running` / `blocked` / `idle` / `dormant`, default `dormant`), and its watermark `readSeq / headSeq` (`unreadCount` badge when `> 0`).
   - Refresh on panel open, on SSE group activity/status events (debounced), and after leader changes.
 - `PATCH /api/groups/{id}/leader` body `SetGroupLeader` (`{"leaderBotId": "<botId>" | null}`): sets or clears the group leader and returns the updated 200 `GroupProtocolStatus`.
   - Only the group creator or an admin may switch the leader (non-creators see the leader indicator read-only; host enforces `403` on unauthorized `PATCH`, `400` when `leaderBotId` is not a member of the group).

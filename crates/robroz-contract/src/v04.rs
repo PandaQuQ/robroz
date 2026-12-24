@@ -188,7 +188,7 @@ pub struct SetGroupLeader {
 #[serde(rename_all = "camelCase")]
 pub struct ParticipantStatusEntry {
     pub role: String,
-    /// One of `"idle"`, `"running"`, `"waiting"`, or a future host state.
+    /// Host participant state: `"active"`, `"running"`, `"blocked"`, `"idle"`, `"dormant"` (default), or a future state.
     pub state: String,
     pub read_seq: u64,
     pub head_seq: u64,
