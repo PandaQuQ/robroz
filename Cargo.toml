@@ -5,6 +5,7 @@ members = [
     "crates/robroz-policy",
     "crates/robroz-model",
     "crates/robroz-mcp",
+    "crates/robroz-session",
     "runner",
 ]
 default-members = [
@@ -13,6 +14,7 @@ default-members = [
     "crates/robroz-policy",
     "crates/robroz-model",
     "crates/robroz-mcp",
+    "crates/robroz-session",
     "runner",
 ]
 resolver = "2"
