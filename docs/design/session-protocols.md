@@ -307,6 +307,10 @@ pub enum TransitionMode {
     ControlOnly,
     /// Driven by a host-side non-LLM event source (CI check, webhook, timer).
     ExternalEvent,
+    /// Mechanical middle step (build, test, lint, schema check, format)
+    /// executed directly by `host` in Rust/subprocess, writing into the next
+    /// typed artifact slot with 0 LLM tokens.
+    HostTransform,
     /// Driven by a human participant (`User` / `Admin`) via structured card.
     HumanInput,
 }
@@ -397,6 +401,16 @@ pub enum MonitorEffect {
         role: Role,
         expected_labels: Vec<Label>,
         payload_sort: PayloadSort,
+        /// Pre-mounted typed artifact slots whose ownership transfers linearly
+        /// to `role` on dispatch (zero-copy handoff).
+        slot_refs: Vec<SlotRef>,
+    },
+    /// Mechanical middle step executed by `host` without waking any agent.
+    RunHostTransform {
+        effect_id: EffectId,
+        transform_id: String,
+        input_slots: Vec<SlotRef>,
+        output_slot: SlotRef,
     },
     /// Routine / external-event hook: host listens in pure Rust (0 LLM tokens)
     /// and feeds the matched event back into `SessionMonitor::on_event()`.
@@ -476,6 +490,52 @@ across host restarts.
 4. **Structured UI Cards & Fail-Fast Guards:** Human choices map directly from
    `expected_labels` to structured Approval/Choice cards; illegal transitions
    and `max_steps` violations are rejected in Rust before invoking any LLM.
+
+### 4.4 Zero-Copy Handoff: Typed Artifact Slots & `HostTransform`
+
+In conventional multi-agent orchestration, handing off a completed step incurs
+two redundant LLM stages: the upstream agent burns a turn writing a natural-
+language summary, and the downstream agent burns turns reading that summary and
+re-locating files. `robroz-session` collapses both stages to zero via **typed
+shared artifact slots** with **affine write-ownership transfer**:
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SlotRef {
+    pub slot_id: String,
+    pub sort: PayloadSort,
+    /// Optional byte/line/diff selector so host mounts only the exact slice.
+    pub slice_spec: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactSlotMeta {
+    pub slot_id: String,
+    pub sort: PayloadSort,
+    pub owner: Role,
+    pub version: u32,
+    pub schema_hash: String,
+    pub content_ref: String,
+}
+```
+
+1. **Eliminate upstream prose handoff:** A protocol step declares its output
+   slot (e.g., `Slot<GitPatchRef>`, `Slot<SchemaJson>`, `Slot<TestReport>`).
+   When the upstream agent's final tool call writes and schema-validates the
+   slot, `SessionMonitor` automatically captures the write and advances the
+   EFSM — no extra LLM turn is spent writing a handoff summary.
+2. **Eliminate downstream re-discovery:** When `SessionMonitor` emits
+   `MonitorEffect::DispatchAgent { role, slot_refs, expected_labels, .. }`,
+   `host` pre-mounts the exact typed slice referenced by `slot_refs` (exact
+   diff hunks, line ranges, AST/schema excerpt) together with `allowed_labels`
+   into the downstream role's first turn, and linearly transfers slot write
+   ownership (`owner: bro_a -> bro_b`) to prevent concurrent dirty writes. The
+   downstream agent acts on turn 1 with zero exploration overhead.
+3. **Eliminate mechanical middle agents (`HostTransform`):** Transitions marked
+   `TransitionMode::HostTransform` emit `MonitorEffect::RunHostTransform`.
+   `host` runs deterministic compilation, test suites, linters, or formatters
+   directly in Rust/subprocess, writes the result into `output_slot`, and feeds
+   the outcome straight back into `SessionMonitor::step()` with 0 LLM tokens.
 
 ---
 
@@ -628,6 +688,19 @@ CREATE TABLE IF NOT EXISTS protocol_checkpoints (
     created_at  TEXT NOT NULL,
     UNIQUE (session_id, seq)
 );
+
+CREATE TABLE IF NOT EXISTS protocol_artifact_slots (
+    session_id   TEXT NOT NULL REFERENCES protocol_sessions(id) ON DELETE CASCADE,
+    slot_id      TEXT NOT NULL,
+    payload_sort TEXT NOT NULL,
+    owner_role   TEXT NOT NULL,
+    version      INTEGER NOT NULL DEFAULT 1,
+    schema_hash  TEXT NOT NULL,
+    content_ref  TEXT NOT NULL,
+    slice_spec   TEXT,
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (session_id, slot_id)
+);
 ```
 
 - `id` equals the `task_id` for task-scoped sessions so clients and operators
@@ -771,8 +844,10 @@ robroz-session = { git = "https://github.com/PandaQuQ/robroz-session.git", tag =
   - `SessionMonitor` accepts valid traces, rejects out-of-order / wrong-role /
     wrong-payload / post-terminal transitions, enforces `max_steps`, emits zero
     `DispatchAgent` effects for `ControlOnly` labels, emits `DispatchAgent`
-    (`TransitionHook`) for ready non-human roles, handles `on_event` and
-    `on_timeout` (`max_nudges` escalation), and round-trips `snapshot`/`restore`.
+    (`TransitionHook` with `slot_refs` and linear slot-ownership transfer) for
+    ready non-human roles, emits `RunHostTransform` for `HostTransform` edges,
+    handles `on_event` and `on_timeout` (`max_nudges` escalation), and
+    round-trips `snapshot`/`restore`.
   - Typestate compile-fail doc-tests (`compile_fail`) proving a resolved
     `ApprovalChannel` or transferred `HandoffChannel` cannot be reused.
 
