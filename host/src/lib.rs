@@ -30,6 +30,7 @@ mod groups;
 mod mcp;
 mod mcp_tools;
 mod memories;
+mod memory_retrieval;
 mod model_settings;
 mod progress;
 mod proposals;
