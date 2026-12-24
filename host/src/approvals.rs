@@ -155,8 +155,29 @@ fn load(conn: &Connection, id: &str) -> rusqlite::Result<Option<Event>> {
     .optional()
 }
 
+/// Pending (unanswered, non-expired) settings-page rule confirmation cards
+/// (`rule_add` / `rule_delete`), oldest first.
+pub(crate) fn list_pending_rule_cards(
+    conn: &Connection,
+    now: &str,
+) -> rusqlite::Result<Vec<Event>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} AND a.group_id = ?1 AND a.action IN ('rule_add', 'rule_delete')
+         AND a.decision IS NULL
+         AND (a.expires_at IS NULL OR a.expires_at > ?2)
+         AND {APPROVALS_ONLY}
+         ORDER BY a.created_at, a.rowid"
+    ))?;
+    let rows = stmt.query_map(
+        params![crate::review::rules::SETTINGS_GROUP, now],
+        event_from_row,
+    )?;
+    rows.collect()
+}
+
 /// `GET /api/approvals/{id}`: one approval card the owner can see, in the
-/// same shape as in events. Settings-page rule cards are only reachable here.
+/// same shape as in events. Settings-page rule cards are also listed by
+/// `GET /api/settings/review-rules/pending`.
 pub(crate) async fn get_approval(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
