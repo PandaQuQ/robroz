@@ -138,6 +138,15 @@ pub const TOO_MANY_IMAGES: &str = "单条消息最多只能附带 9 张图片";
 pub const IMAGE_TOO_LARGE: &str = "单张图片不能超过 10 MiB";
 pub const UNSUPPORTED_IMAGE_TYPE: &str = "仅支持 PNG、JPEG、WebP 或 GIF 图片";
 pub const IMAGE_ATTACHMENT_NOT_FOUND: &str = "图片附件不存在";
+pub const SECRET_REQUEST_NOT_FOUND: &str = "凭据请求卡不存在";
+pub const SECRET_REQUEST_ALREADY_ANSWERED: &str = "凭据请求卡已处理";
+pub const SECRET_VALUE_REQUIRED: &str = "凭据内容不能为空";
+pub const MCP_PROPOSAL_NOT_FOUND: &str = "MCP 提议卡不存在";
+pub const MCP_PROPOSAL_ALREADY_ANSWERED: &str = "MCP 提议卡已处理";
+pub const UNSUPPORTED_AUDIO_TYPE: &str = "仅支持 WebM、OGG、MP3、MP4、WAV 或 AAC 音频";
+pub const AUDIO_TOO_LARGE: &str = "单条语音不能超过 10 MiB";
+pub const AUDIO_TOO_LONG: &str = "单条语音不能超过 5 分钟";
+pub const TRANSCRIPTION_UNAVAILABLE: &str = "语音转写服务暂不可用";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
 /// Memory scope names a bro that does not exist.
@@ -419,6 +428,21 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("IMAGE_TOO_LARGE", IMAGE_TOO_LARGE),
     ("UNSUPPORTED_IMAGE_TYPE", UNSUPPORTED_IMAGE_TYPE),
     ("IMAGE_ATTACHMENT_NOT_FOUND", IMAGE_ATTACHMENT_NOT_FOUND),
+    ("SECRET_REQUEST_NOT_FOUND", SECRET_REQUEST_NOT_FOUND),
+    (
+        "SECRET_REQUEST_ALREADY_ANSWERED",
+        SECRET_REQUEST_ALREADY_ANSWERED,
+    ),
+    ("SECRET_VALUE_REQUIRED", SECRET_VALUE_REQUIRED),
+    ("MCP_PROPOSAL_NOT_FOUND", MCP_PROPOSAL_NOT_FOUND),
+    (
+        "MCP_PROPOSAL_ALREADY_ANSWERED",
+        MCP_PROPOSAL_ALREADY_ANSWERED,
+    ),
+    ("UNSUPPORTED_AUDIO_TYPE", UNSUPPORTED_AUDIO_TYPE),
+    ("AUDIO_TOO_LARGE", AUDIO_TOO_LARGE),
+    ("AUDIO_TOO_LONG", AUDIO_TOO_LONG),
+    ("TRANSCRIPTION_UNAVAILABLE", TRANSCRIPTION_UNAVAILABLE),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),

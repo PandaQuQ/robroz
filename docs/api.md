@@ -1693,3 +1693,46 @@ Up to `IMAGE_ATTACHMENTS_PER_MESSAGE_MAX` (9) images may be uploaded and grouped
 - **Grouped send**:
   - `Say` accepts optional `imageIds?: string[]` (1..=9 attachment ids uploaded to the same group; unknown or cross-group ids return 404 `image_attachment_not_found`). When `imageIds` is non-empty, `body` may be empty (caption optional).
   - `Message` and `Event::Message` return optional `images?: ImageAttachment[]` (omitted when empty so old JSON is unchanged).
+
+
+## v0.4.6 additions
+
+Additive Wave 3 contract types live in `crates/robroz-contract/src/v046.rs` (re-exported from `robroz_contract`). Existing `Event` variants and JSON payloads remain unchanged.
+
+### In-chat secret request cards (P2-1)
+
+Allows a bot to request a sensitive credential (API key, token, or password) from its owner inside the chat UI through a masked input without the secret ever entering chat text or the event log:
+
+- **Security invariants**:
+  - Secret values submitted to `POST /api/secret-requests/{id}/submit` are written directly to the target secret store (existing MCP server secret slot or host vault env secret), validated for non-emptiness (`400 secret_value_required`), and **never** echoed back, logged, or placed in chat messages/events.
+  - Only the bro's owner may submit or cancel a pending secret request card (non-owners receive `403 not_bro_owner`).
+  - Each card is single-use (`409 secret_request_already_answered` on repeat submit/cancel; `404 secret_request_not_found` if absent).
+  - Returned `SecretRequestCard` exposes at most `keyLast4?: string` after submission.
+- **Endpoints**:
+  - `POST /api/groups/{id}/secret-requests` (`CreateSecretRequest`) → `201 SecretRequestCard`.
+  - `GET /api/groups/{id}/secret-requests?status=pending|all` (default `pending`) → `200 SecretRequests`.
+  - `POST /api/secret-requests/{id}/submit` (`SubmitSecretRequestBody`) → `200 SecretRequestCard` (`status = "submitted"`).
+  - `POST /api/secret-requests/{id}/cancel` → `200 SecretRequestCard` (`status = "cancelled"`).
+
+### In-chat custom MCP proposal cards (P2-1)
+
+Allows a bot to propose adding a custom MCP server (HTTP or stdio) directly in chat so the owner can inspect the endpoint/command, fill required masked secrets, and install in one step:
+
+- **Security invariants**:
+  - Only the bro's owner may accept or dismiss a proposal (`403 not_bro_owner`).
+  - Accepting reuses the exact same MCP secret validation (`#235`) and stdio command approval rules as `POST /api/mcp/servers`; stdio commands are only marked approved when `approveStdioCommand: true` is explicitly sent by the owner.
+  - Single-use (`409 mcp_proposal_already_answered`; `404 mcp_proposal_not_found`).
+- **Endpoints**:
+  - `POST /api/groups/{id}/mcp-proposals` (`CreateMcpProposal`) → `201 McpProposalCard`.
+  - `GET /api/groups/{id}/mcp-proposals?status=pending|all` (default `pending`) → `200 McpProposals`.
+  - `POST /api/mcp-proposals/{id}/accept` (`AcceptMcpProposalBody`) → `200 AcceptMcpProposalResponse` (`{ proposal, server }`).
+  - `POST /api/mcp-proposals/{id}/dismiss` → `200 McpProposalCard` (`status = "dismissed"`).
+
+### Mobile voice input transcription & compact approval card (P2-2)
+
+- **Voice transcription**:
+  - `POST /api/groups/{id}/voice/transcribe`: authenticated group-member-only upload (`multipart/form-data` with field `file` plus optional `language` / `durationMs`, or raw audio body with allowed `Content-Type`).
+  - Limits & allowlist: max size `VOICE_ATTACHMENT_MAX_BYTES` (10 MiB → `413/400 audio_too_large`), max duration `VOICE_DURATION_MAX_MS` (300,000 ms / 5 min → `400 audio_too_long`), allowed MIME types `VOICE_ALLOWED_MIMES` (`audio/webm`, `audio/ogg`, `audio/mpeg`, `audio/mp4`, `audio/wav`, `audio/aac`; host verifies magic bytes → `400 unsupported_audio_type`). When transcription backend is unconfigured or unreachable, returns `503 transcription_unavailable`.
+  - Returns `200 VoiceTranscript` (`{"id","text","mime","sizeBytes","durationMs"?,"language"?,"sha256"}`); client inserts `text` into the composer draft for user review before sending.
+- **Compact mobile approval card**:
+  - Uses existing `Event::Approval` fields (`botName`, `action`, `summary`, `path`, `mcpServer`, `mcpTool`, `ownerName`, `expiresAt`, `state`) with `ApprovalCardDensity` (`compact` | `expanded`) so narrow viewports render a single-screen summary + primary Allow/Deny actions without changing the `Event::Approval` wire shape.
