@@ -132,6 +132,12 @@ pub const BAD_SKILL_SCRIPT_RUNTIME: &str = "runtime 只能是 sh、python 或 no
 pub const SKILL_SCRIPT_TOO_LARGE: &str = "脚本内容不能超过 64 KiB";
 /// Skill already has the maximum number of scripts (409).
 pub const SKILL_SCRIPTS_LIMIT: &str = "每个技能最多只能附带 16 个脚本";
+pub const THREAD_NOT_FOUND: &str = "话题不存在";
+pub const BAD_THREAD_ROOT: &str = "不能在回复下再嵌套话题，请回复根消息";
+pub const TOO_MANY_IMAGES: &str = "单条消息最多只能附带 9 张图片";
+pub const IMAGE_TOO_LARGE: &str = "单张图片不能超过 10 MiB";
+pub const UNSUPPORTED_IMAGE_TYPE: &str = "仅支持 PNG、JPEG、WebP 或 GIF 图片";
+pub const IMAGE_ATTACHMENT_NOT_FOUND: &str = "图片附件不存在";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
 /// Memory scope names a bro that does not exist.
@@ -407,6 +413,12 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("BAD_SKILL_SCRIPT_RUNTIME", BAD_SKILL_SCRIPT_RUNTIME),
     ("SKILL_SCRIPT_TOO_LARGE", SKILL_SCRIPT_TOO_LARGE),
     ("SKILL_SCRIPTS_LIMIT", SKILL_SCRIPTS_LIMIT),
+    ("THREAD_NOT_FOUND", THREAD_NOT_FOUND),
+    ("BAD_THREAD_ROOT", BAD_THREAD_ROOT),
+    ("TOO_MANY_IMAGES", TOO_MANY_IMAGES),
+    ("IMAGE_TOO_LARGE", IMAGE_TOO_LARGE),
+    ("UNSUPPORTED_IMAGE_TYPE", UNSUPPORTED_IMAGE_TYPE),
+    ("IMAGE_ATTACHMENT_NOT_FOUND", IMAGE_ATTACHMENT_NOT_FOUND),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),

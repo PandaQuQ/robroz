@@ -16,6 +16,8 @@ pub mod legacy;
 pub mod v03;
 pub mod v04;
 pub use v04::*;
+pub mod v045;
+pub use v045::*;
 
 pub use card_codes::{ApprovalReasonCode, ProgressCode, ProgressData, ProgressParams};
 pub use codes::{
@@ -149,6 +151,14 @@ pub struct Say {
     /// without it are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub append_to_task_id: Option<String>,
+    /// v0.4.5 (P1-1): root message id when replying inside a group topic thread.
+    /// Must reference a root message in the same group (single-level threads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root_id: Option<String>,
+    /// v0.4.5 (P1-2): uploaded image attachment ids (1..=9) grouped into this
+    /// message bubble. When non-empty, `body` may be empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ids: Option<Vec<String>>,
 }
 
 /// `POST /api/groups/{id}/say` reply. `task` is `null` when nobody was asked.
@@ -316,6 +326,18 @@ pub struct Message {
     /// v0.2: that person's display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_name: Option<String>,
+    /// v0.4.5 (P1-1): root message id when this message is a thread reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_root_id: Option<String>,
+    /// v0.4.5 (P1-1): number of replies on a root message (omitted when 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_reply_count: Option<u32>,
+    /// v0.4.5 (P1-1): RFC 3339 timestamp of the newest reply on a root message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_last_reply_at: Option<String>,
+    /// v0.4.5 (P1-2): grouped image attachments rendered in one bubble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<ImageAttachment>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1514,6 +1536,18 @@ pub enum Event {
         /// v0.2: see [`Message::author_name`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author_name: Option<String>,
+        /// v0.4.5 (P1-1): see [`Message::thread_root_id`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_root_id: Option<String>,
+        /// v0.4.5 (P1-1): see [`Message::thread_reply_count`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_reply_count: Option<u32>,
+        /// v0.4.5 (P1-1): see [`Message::thread_last_reply_at`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_last_reply_at: Option<String>,
+        /// v0.4.5 (P1-2): see [`Message::images`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<ImageAttachment>>,
     },
     #[serde(rename = "status")]
     Status {
@@ -2378,6 +2412,10 @@ mod tests {
                 created_at: "2026-10-03T19:00:00.000Z".into(),
                 author_user_id: Some("local-admin".into()),
                 author_name: Some("admin".into()),
+                thread_root_id: None,
+                thread_reply_count: None,
+                thread_last_reply_at: None,
+                images: None,
             },
             serde_json::json!({
                 "type": "message",
@@ -2401,6 +2439,10 @@ mod tests {
                 created_at: "2026-10-03T19:00:00.000Z".into(),
                 author_name: None,
                 author_user_id: None,
+                thread_root_id: None,
+                thread_reply_count: None,
+                thread_last_reply_at: None,
+                images: None,
             },
             serde_json::json!({
                 "type": "message",

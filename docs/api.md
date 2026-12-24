@@ -1637,8 +1637,8 @@ A `Skill` may attach read-only executable helper scripts (up to `SKILL_SCRIPTS_P
 - `runtime` is `"sh" | "python" | "node"` (decoded via `SkillScriptRuntime::from_wire` for forward compatibility).
 - `GET /api/skills/{id}/scripts`: 200 `SkillScripts` (`{"scripts":[SkillScriptMeta]}`), ordered by `name` ascending.
 - `GET /api/skills/{id}/scripts/{name}`: 200 `SkillScript` (`SkillScriptMeta` flattened + `"content"`). 404 when skill or script does not exist.
-- `PUT /api/skills/{id}/scripts/{name}` body `UpsertSkillScript` (`{"runtime","content"}`): creates or updates the script and recomputes lowercase hex `sha256` and `sizeBytes`. 200 `SkillScript`. 400 on invalid name/runtime/oversize content; 409 when exceeding `SKILL_SCRIPTS_PER_SKILL_MAX`.
-- `DELETE /api/skills/{id}/scripts/{name}`: 204 No Content (or 404 if absent).
+- `PUT /api/skills/{id}/scripts/{name}` body `UpsertSkillScript` (`{"runtime","content"}`): creates or updates the script and recomputes lowercase hex `sha256` and `sizeBytes`. 200 `SkillScript`. Error codes (`#269`): 400 `bad_skill_script_name` / `bad_skill_script_runtime` / `skill_script_too_large`; 404 `skill_not_found`; 409 `skill_scripts_limit`.
+- `DELETE /api/skills/{id}/scripts/{name}`: 204 No Content (404 `skill_script_not_found` if absent; `GET /api/skills/{id}/scripts/{name}` also returns 404 `skill_script_not_found`).
 - **Security invariant.** Skill scripts are mounted read-only into the runner workspace with SHA-256 verification before execution, and **never bypass Auto-review approval**: invoking a script goes through the normal tool/command approval chain.
 
 ### Cross-session task list & deep links (P0-3)
@@ -1660,3 +1660,36 @@ Zero new backend endpoints; clients consume the `#266` endpoints directly using 
   - Refresh on panel open, on SSE group activity/status events (debounced), and after leader changes.
 - `PATCH /api/groups/{id}/leader` body `SetGroupLeader` (`{"leaderBotId": "<botId>" | null}`): sets or clears the group leader and returns the updated 200 `GroupProtocolStatus`.
   - Only the group creator or an admin may switch the leader (non-creators see the leader indicator read-only; host enforces `403` on unauthorized `PATCH`, `400` when `leaderBotId` is not a member of the group).
+
+## v0.4.5 additions
+
+Additive Wave 2 contract types live in `crates/robroz-contract/src/v045.rs` (re-exported from `robroz_contract`). All new fields on `Say`, `Message`, and `Event::Message` are optional and omitted when absent, keeping existing JSON payloads unchanged.
+
+### Group topic threads (P1-1)
+
+Single-level topic threads anchored to any root message in a group (or DM):
+
+- **Additive fields**:
+  - `Say`: optional `threadRootId?: string`. When set, the host validates that `threadRootId` exists in the same group and is itself a root message (not a reply; flat single-level threads). Error codes: 404 `thread_not_found`, 400 `bad_thread_root`.
+  - `Message` and `Event::Message`: optional `threadRootId?: string` (set on replies, absent on root messages), `threadReplyCount?: number` (set on root messages with `>= 1` reply, absent when 0), and `threadLastReplyAt?: string` (RFC 3339 timestamp of the latest reply on a root message, absent when 0).
+- **Routing**: `POST /api/groups/{id}/say` with `threadRootId` follows normal `@bro` / group-leader routing and associates any spawned task's status/delivery cards with that thread.
+- **Endpoints**:
+  - `GET /api/groups/{id}/threads`: 200 `GroupThreads` (`{"groupId","threads":[{"rootMessageId","replyCount","lastReplyAt","participantCount"}]}`), ordered newest `lastReplyAt` first.
+  - `GET /api/groups/{id}/threads/{rootMessageId}?limit=50[&cursor=...]`: 200 `ThreadEvents` (`{"groupId","rootMessage","events":[Event],"replyCount","nextCursor"?}`), replies in chronological order; `limit` defaults to `THREAD_EVENTS_DEFAULT_LIMIT` (50) and is capped at `THREAD_EVENTS_MAX_LIMIT` (200). 404 `thread_not_found` when missing or in another group.
+  - `GET /api/groups/{id}/events`: continues returning main-timeline events by default (`includeThreadReplies=false`); callers may pass `?includeThreadReplies=true` to include thread replies inline.
+
+### Grouped image attachments (P1-2)
+
+Up to `IMAGE_ATTACHMENTS_PER_MESSAGE_MAX` (9) images may be uploaded and grouped into a single message bubble:
+
+- **Limits & allowlist**:
+  - Max images per message: `IMAGE_ATTACHMENTS_PER_MESSAGE_MAX` (9). Exceeding returns 400 `too_many_images`.
+  - Max size per image: `IMAGE_ATTACHMENT_MAX_BYTES` (10 MiB). Exceeding returns 413/400 `image_too_large`.
+  - Allowed MIME types (`IMAGE_ATTACHMENT_ALLOWED_MIMES` / `is_allowed_image_mime`): `image/png`, `image/jpeg`, `image/webp`, `image/gif` (host must verify magic bytes in addition to `Content-Type`; SVG/HTML/other types return 400 `unsupported_image_type`).
+  - Optional `alt` text max length: `IMAGE_ATTACHMENT_ALT_MAX` (200 chars).
+- **Upload & download**:
+  - `POST /api/groups/{id}/attachments/images`: authenticated group-member-only upload (`multipart/form-data` with field `file` and optional `alt`, or raw image body with allowed `Content-Type`). Computes lowercase hex `sha256`, stores scoped to `groupId`, returns 201 `ImageAttachment` (`{"id","url","mime","sizeBytes","width"?,"height"?,"alt"?,"sha256"}`).
+  - `GET /api/groups/{id}/attachments/images/{attachmentId}`: authenticated group-member-only read (403 for non-members, 404 `image_attachment_not_found` if absent or belongs to another group). Serves raw bytes with `Content-Type`, `X-Content-Type-Options: nosniff`, and `Cache-Control: private, max-age=86400`.
+- **Grouped send**:
+  - `Say` accepts optional `imageIds?: string[]` (1..=9 attachment ids uploaded to the same group; unknown or cross-group ids return 404 `image_attachment_not_found`). When `imageIds` is non-empty, `body` may be empty (caption optional).
+  - `Message` and `Event::Message` return optional `images?: ImageAttachment[]` (omitted when empty so old JSON is unchanged).
