@@ -259,8 +259,9 @@ fn build_snapshot(
         });
     }
 
-    // 2. Kept memories for this bro (aggregate size only, never content).
-    let memories = crate::memories::kept_for(conn, bot_id)?;
+    // 2. Kept memories for this bro + this conversation (aggregate size only, never content).
+    let mut memories = crate::memories::conversation_kept(conn, group_id)?;
+    memories.extend(crate::memories::kept_for(conn, bot_id)?);
     let memory_tokens: u64 = memories.iter().map(|m| estimate_tokens(&m.text)).sum();
     if memory_tokens > 0 {
         parts.push(ContextPart {

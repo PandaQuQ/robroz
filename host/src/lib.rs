@@ -21,6 +21,7 @@ pub mod auth;
 mod bros;
 mod choices;
 mod context;
+mod cross_tasks;
 mod env_num;
 mod error_code;
 pub mod event_log;
@@ -535,6 +536,14 @@ fn router_from(state: AppState) -> Router {
             "/api/skills/{slug}",
             patch(skills::update_skill).delete(skills::forget_skill),
         )
+        .route("/api/skills/{id}/scripts", get(skills::list_skill_scripts))
+        .route(
+            "/api/skills/{id}/scripts/{name}",
+            get(skills::get_skill_script)
+                .put(skills::upsert_skill_script)
+                .delete(skills::delete_skill_script),
+        )
+        .route("/api/tasks", get(cross_tasks::list_tasks))
         .route("/api/groups/{id}/skills", get(skills::list_group_skills))
         .route(
             "/api/groups/{id}/skills/{slug}",
@@ -1520,6 +1529,8 @@ fn group_cards(
 
 #[cfg(test)]
 mod owner_tests;
+#[cfg(test)]
+mod wave1_tests;
 
 #[cfg(test)]
 mod tests {

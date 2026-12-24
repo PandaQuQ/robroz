@@ -16,8 +16,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::memories::{
-    kept_for, profile_kept, profile_prompt_section, prompt_line, prompt_section, shared_kept,
-    MEMORY_PROMPT_HEADER, MEMORY_PROMPT_MAX,
+    conversation_kept, kept_for, profile_kept, profile_prompt_section, prompt_line, prompt_section,
+    shared_kept, MEMORY_PROMPT_HEADER, MEMORY_PROMPT_MAX,
 };
 use crate::pump::Db;
 
@@ -30,7 +30,6 @@ pub const ENV_EMBED_TIMEOUT_MS: &str = "ROBROZ_MEMORY_EMBED_TIMEOUT_MS";
 
 const DEFAULT_TIMEOUT_MS: u64 = 5000;
 const RRF_K: f64 = 60.0;
-
 
 pub(crate) const SCHEMA: &str = "
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
@@ -78,7 +77,10 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         .is_some();
     conn.execute_batch(SCHEMA)?;
     if !fts_existed {
-        conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')", [])?;
+        conn.execute(
+            "INSERT INTO memories_fts(memories_fts) VALUES('rebuild')",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -92,7 +94,12 @@ pub(crate) enum RetrievalMode {
 
 impl RetrievalMode {
     fn parse(raw: Option<&str>) -> Self {
-        match raw.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+        match raw
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "vector" => Self::Vector,
             "hybrid" => Self::Hybrid,
             _ => Self::Fts5,
@@ -169,11 +176,7 @@ fn parse_timeout(raw: Option<String>) -> Duration {
     Duration::from_millis(ms)
 }
 
-fn read_key_pair<F>(
-    lookup: &F,
-    key_var: &str,
-    file_var: &str,
-) -> Result<Option<String>, String>
+fn read_key_pair<F>(lookup: &F, key_var: &str, file_var: &str) -> Result<Option<String>, String>
 where
     F: Fn(&str) -> Option<String>,
 {
@@ -185,8 +188,8 @@ where
     let key = match (raw_key, raw_file) {
         (Some(k), None) => Some(k),
         (None, Some(path)) => {
-            let contents = std::fs::read_to_string(&path)
-                .map_err(|_| format!("failed to read {file_var}"))?;
+            let contents =
+                std::fs::read_to_string(&path).map_err(|_| format!("failed to read {file_var}"))?;
             let trimmed = contents.trim().to_string();
             if trimmed.is_empty() {
                 return Err(format!("{file_var} is empty"));
@@ -214,7 +217,9 @@ where
         .or_else(|| non_empty(lookup(robroz_model::ENV_BASE_URL)))
         .ok_or_else(|| format!("{ENV_EMBED_BASE_URL} (or ROBROZ_MODEL_BASE_URL) is not set"))?;
     if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
-        return Err(format!("{ENV_EMBED_BASE_URL} must start with http:// or https://"));
+        return Err(format!(
+            "{ENV_EMBED_BASE_URL} must start with http:// or https://"
+        ));
     }
     let base_url = raw_url.trim_end_matches('/').to_string();
 
@@ -234,15 +239,32 @@ where
 
 /// Build the full memory prompt block (`About the user:` + `You remember:`) for
 /// a task, releasing the SQLite mutex before any optional embedding HTTP call.
+#[cfg(test)]
 pub(crate) fn prompt_sections_for_task(
     db: &impl Db,
     bot_id: &str,
     task_prompt: &str,
     cfg: &RetrievalConfig,
 ) -> rusqlite::Result<Option<String>> {
+    prompt_sections_for_task_in_group(db, bot_id, None, task_prompt, cfg)
+}
+
+/// Like [`prompt_sections_for_task`], also including conversation-scoped
+/// memories (`conv:<group_id>`) strictly isolated to `group_id`.
+pub(crate) fn prompt_sections_for_task_in_group(
+    db: &impl Db,
+    bot_id: &str,
+    group_id: Option<&str>,
+    task_prompt: &str,
+    cfg: &RetrievalConfig,
+) -> rusqlite::Result<Option<String>> {
     let (profile_sec, remembered) = db.with(|conn| -> rusqlite::Result<_> {
         let profile = profile_prompt_section(&profile_kept(conn)?);
-        let mut remembered = kept_for(conn, bot_id)?;
+        let mut remembered = Vec::new();
+        if let Some(gid) = group_id {
+            remembered.extend(conversation_kept(conn, gid)?);
+        }
+        remembered.extend(kept_for(conn, bot_id)?);
         remembered.extend(shared_kept(conn)?);
         Ok((profile, remembered))
     })?;
@@ -252,10 +274,21 @@ pub(crate) fn prompt_sections_for_task(
     } else if fits_entirely(&remembered, MEMORY_PROMPT_MAX) {
         prompt_section(&remembered)
     } else {
-        select_over_budget(db, bot_id, task_prompt, &remembered, cfg, MEMORY_PROMPT_MAX)?
+        select_over_budget(
+            db,
+            bot_id,
+            group_id,
+            task_prompt,
+            &remembered,
+            cfg,
+            MEMORY_PROMPT_MAX,
+        )?
     };
 
-    let parts: Vec<String> = [profile_sec, remembered_sec].into_iter().flatten().collect();
+    let parts: Vec<String> = [profile_sec, remembered_sec]
+        .into_iter()
+        .flatten()
+        .collect();
     Ok(if parts.is_empty() {
         None
     } else {
@@ -277,12 +310,13 @@ fn fits_entirely(memories: &[Memory], max_chars: usize) -> bool {
 fn select_over_budget(
     db: &impl Db,
     bot_id: &str,
+    group_id: Option<&str>,
     task_prompt: &str,
     remembered: &[Memory],
     cfg: &RetrievalConfig,
     max_chars: usize,
 ) -> rusqlite::Result<Option<String>> {
-    let fts_ids = db.with(|conn| fts5_rank_ids(conn, bot_id, task_prompt))?;
+    let fts_ids = db.with(|conn| fts5_rank_ids_in_group(conn, bot_id, group_id, task_prompt))?;
     if cfg.mode == RetrievalMode::Fts5 {
         return Ok(assemble_budgeted(remembered, &fts_ids, max_chars));
     }
@@ -386,9 +420,19 @@ pub(crate) fn build_fts5_query(prompt: &str) -> Option<String> {
 /// Query `memories_fts` for `bot:<bot_id>` and `shared` kept memories, ordered
 /// by BM25 relevance, tie-broken by own scope before `shared`, then newest
 /// `updated_at` / `rowid`.
+#[cfg(test)]
 pub(crate) fn fts5_rank_ids(
     conn: &Connection,
     bot_id: &str,
+    task_prompt: &str,
+) -> rusqlite::Result<Vec<String>> {
+    fts5_rank_ids_in_group(conn, bot_id, None, task_prompt)
+}
+
+pub(crate) fn fts5_rank_ids_in_group(
+    conn: &Connection,
+    bot_id: &str,
+    group_id: Option<&str>,
     task_prompt: &str,
 ) -> rusqlite::Result<Vec<String>> {
     let Some(query) = build_fts5_query(task_prompt) else {
@@ -396,6 +440,21 @@ pub(crate) fn fts5_rank_ids(
     };
     let own = MemoryScope::for_bot(bot_id).to_string();
     let shared = MemoryScope::Shared.to_string();
+    if let Some(gid) = group_id {
+        let conv = MemoryScope::for_conversation(gid).to_string();
+        let mut stmt = conn.prepare(
+            "SELECT m.id
+             FROM memories_fts
+             JOIN memories m ON m.rowid = memories_fts.rowid
+             WHERE memories_fts MATCH ?1
+               AND m.scope IN (?2, ?3, ?4)
+               AND m.status = 'kept'
+               AND m.forgotten_at IS NULL
+             ORDER BY bm25(memories_fts) ASC, (m.scope = ?4) DESC, (m.scope = ?2) DESC, m.updated_at DESC, m.rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![query, own, shared, conv], |r| r.get::<_, String>(0))?;
+        return rows.collect();
+    }
     let mut stmt = conn.prepare(
         "SELECT m.id
          FROM memories_fts
@@ -437,8 +496,14 @@ pub(crate) fn rrf_merge(
         let sa = scores.get(a.as_str()).copied().unwrap_or(0.0);
         let sb = scores.get(b.as_str()).copied().unwrap_or(0.0);
         sb.total_cmp(&sa).then_with(|| {
-            let (own_a, idx_a) = order.get(a.as_str()).copied().unwrap_or((false, usize::MAX));
-            let (own_b, idx_b) = order.get(b.as_str()).copied().unwrap_or((false, usize::MAX));
+            let (own_a, idx_a) = order
+                .get(a.as_str())
+                .copied()
+                .unwrap_or((false, usize::MAX));
+            let (own_b, idx_b) = order
+                .get(b.as_str())
+                .copied()
+                .unwrap_or((false, usize::MAX));
             own_b.cmp(&own_a).then_with(|| idx_a.cmp(&idx_b))
         })
     });
@@ -517,16 +582,17 @@ fn fetch_embeddings(cfg: &EmbedConfig, inputs: &[&str]) -> Result<Vec<Vec<f32>>,
         .build()
         .into();
 
-    let mut req = agent
-        .post(&url)
-        .header("Content-Type", "application/json");
+    let mut req = agent.post(&url).header("Content-Type", "application/json");
     if let Some(ref key) = cfg.api_key {
         req = req.header("Authorization", &format!("Bearer {key}"));
     }
 
-    let mut resp = req
-        .send(body.as_bytes())
-        .map_err(|e| format!("transport error: {}", sanitize_error(&e.to_string(), cfg.api_key.as_deref())))?;
+    let mut resp = req.send(body.as_bytes()).map_err(|e| {
+        format!(
+            "transport error: {}",
+            sanitize_error(&e.to_string(), cfg.api_key.as_deref())
+        )
+    })?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
         return Err(format!("upstream HTTP {status}"));
@@ -587,8 +653,7 @@ fn vector_rank_ids(
                         r.get::<_, Vec<u8>>(0)
                     })
                     .optional()?;
-                if let Some(blob) = blob
-                {
+                if let Some(blob) = blob {
                     if let Some(v) = decode_embedding(&blob) {
                         map.insert(m.id.clone(), v);
                     }
@@ -718,16 +783,70 @@ mod tests {
         let db = open_test_db();
         let filler = "x".repeat(1200);
         db.with(|conn| -> rusqlite::Result<_> {
-            insert_mem(conn, "prof", "user", "profile", "Panda in London", "kept", "2026-01-01T00:00:00Z", None);
+            insert_mem(
+                conn,
+                "prof",
+                "user",
+                "profile",
+                "Panda in London",
+                "kept",
+                "2026-01-01T00:00:00Z",
+                None,
+            );
             // Old relevant own memory
-            insert_mem(conn, "ada-stripe", "bot:ada", "project", "Stripe billing webhook retries use idempotency keys", "kept", "2026-01-01T00:00:01Z", None);
+            insert_mem(
+                conn,
+                "ada-stripe",
+                "bot:ada",
+                "project",
+                "Stripe billing webhook retries use idempotency keys",
+                "kept",
+                "2026-01-01T00:00:01Z",
+                None,
+            );
             // Relevant shared memory
-            insert_mem(conn, "shared-stripe", "shared", "habit", "Stripe invoices go to finance", "kept", "2026-01-01T00:00:02Z", None);
+            insert_mem(
+                conn,
+                "shared-stripe",
+                "shared",
+                "habit",
+                "Stripe invoices go to finance",
+                "kept",
+                "2026-01-01T00:00:02Z",
+                None,
+            );
             // Another bro's memory with same keyword (MUST NOT leak)
-            insert_mem(conn, "bob-stripe", "bot:bob", "project", "Bob private Stripe secret note", "kept", "2026-01-01T00:00:03Z", None);
+            insert_mem(
+                conn,
+                "bob-stripe",
+                "bot:bob",
+                "project",
+                "Bob private Stripe secret note",
+                "kept",
+                "2026-01-01T00:00:03Z",
+                None,
+            );
             // Pending / forgotten memories with same keyword (MUST NOT appear)
-            insert_mem(conn, "ada-pending", "bot:ada", "project", "Pending Stripe note", "pending", "2026-01-01T00:00:04Z", None);
-            insert_mem(conn, "ada-gone", "bot:ada", "project", "Forgotten Stripe note", "kept", "2026-01-01T00:00:05Z", Some("2026-01-02T00:00:00Z"));
+            insert_mem(
+                conn,
+                "ada-pending",
+                "bot:ada",
+                "project",
+                "Pending Stripe note",
+                "pending",
+                "2026-01-01T00:00:04Z",
+                None,
+            );
+            insert_mem(
+                conn,
+                "ada-gone",
+                "bot:ada",
+                "project",
+                "Forgotten Stripe note",
+                "kept",
+                "2026-01-01T00:00:05Z",
+                Some("2026-01-02T00:00:00Z"),
+            );
             // 4 newer large unrelated fillers pushing total well over 4000 chars
             for i in 1..=4 {
                 insert_mem(
@@ -785,17 +904,34 @@ mod tests {
         )
         .unwrap();
         // Insert BEFORE migrate runs
-        insert_mem(&conn, "m1", "bot:ada", "habit", "legacy kubernetes cluster", "kept", "2026-01-01T00:00:00Z", None);
+        insert_mem(
+            &conn,
+            "m1",
+            "bot:ada",
+            "habit",
+            "legacy kubernetes cluster",
+            "kept",
+            "2026-01-01T00:00:00Z",
+            None,
+        );
         crate::memories::migrate(&conn).unwrap();
 
         let hits = fts5_rank_ids(&conn, "ada", "kubernetes").unwrap();
         assert_eq!(hits, vec!["m1".to_string()]);
 
         // Update text and verify trigger updates FTS index
-        conn.execute("UPDATE memories SET text = 'new nomad cluster' WHERE id = 'm1'", [])
-            .unwrap();
-        assert!(fts5_rank_ids(&conn, "ada", "kubernetes").unwrap().is_empty());
-        assert_eq!(fts5_rank_ids(&conn, "ada", "nomad").unwrap(), vec!["m1".to_string()]);
+        conn.execute(
+            "UPDATE memories SET text = 'new nomad cluster' WHERE id = 'm1'",
+            [],
+        )
+        .unwrap();
+        assert!(fts5_rank_ids(&conn, "ada", "kubernetes")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            fts5_rank_ids(&conn, "ada", "nomad").unwrap(),
+            vec!["m1".to_string()]
+        );
     }
 
     #[test]
@@ -915,7 +1051,16 @@ mod tests {
         let filler = "y".repeat(1200);
         db.with(|conn| -> rusqlite::Result<_> {
             // Semantically related ("invoice") without sharing exact word "payment"
-            insert_mem(conn, "m-inv", "bot:ada", "project", "Quarterly invoice settlement workflow", "kept", "2026-01-01T00:00:01Z", None);
+            insert_mem(
+                conn,
+                "m-inv",
+                "bot:ada",
+                "project",
+                "Quarterly invoice settlement workflow",
+                "kept",
+                "2026-01-01T00:00:01Z",
+                None,
+            );
             for i in 1..=4 {
                 insert_mem(
                     conn,
@@ -973,7 +1118,13 @@ mod tests {
         )
         .unwrap();
         let remaining: i64 = db
-            .with(|conn| conn.query_row("SELECT COUNT(*) FROM memory_embeddings WHERE memory_id = 'm-inv'", [], |r| r.get(0)))
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM memory_embeddings WHERE memory_id = 'm-inv'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
             .unwrap();
         assert_eq!(remaining, 0);
 

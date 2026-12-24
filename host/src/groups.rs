@@ -119,6 +119,19 @@ fn group_row(conn: &Connection, id: &str) -> rusqlite::Result<Option<GroupRow>> 
     .optional()
 }
 
+/// `None` when the group does not exist; `Some(true)` when `user` may access it;
+/// `Some(false)` when the group exists but `user` is not a member.
+pub(crate) fn user_can_see_group(
+    conn: &Connection,
+    group_id: &str,
+    user: &CurrentUser,
+) -> rusqlite::Result<Option<bool>> {
+    let Some(g) = group_row(conn, group_id)? else {
+        return Ok(None);
+    };
+    Ok(Some(can_see(conn, group_id, &g, user)?))
+}
+
 /// Whether `user` has a part in the group (see the module doc).
 fn can_see(
     conn: &Connection,
