@@ -434,9 +434,10 @@ fn start_task(
     // HTTP requests never block other DB readers/writers.
     let retrieved_memories = if cfg.model.is_some() {
         let retrieval_cfg = crate::memory_retrieval::RetrievalConfig::from_env();
-        crate::memory_retrieval::prompt_sections_for_task(
+        crate::memory_retrieval::prompt_sections_for_task_in_group(
             db,
             &task.assignee_bot_id,
+            Some(&task.group_id),
             &task.prompt,
             &retrieval_cfg,
         )?
@@ -453,10 +454,16 @@ fn start_task(
             _ if cfg.model.is_some() => Progress::thinking(),
             _ => Progress::started(),
         };
+        let kept_skills = crate::skills::kept_for(conn, &task.assignee_bot_id, &task.group_id)?;
+        if let Err(err) =
+            crate::skills::materialize_scripts_for_task(conn, &kept_skills, &control_dir)
+        {
+            eprintln!("skills: failed to materialize scripts for task {}: {err}", task.id);
+        }
         let section = if cfg.model.is_some() {
             system_extra(
                 retrieved_memories.clone(),
-                crate::skills::prompt_section(&crate::skills::kept_for(conn, &task.assignee_bot_id, &task.group_id)?),
+                crate::skills::prompt_section(&kept_skills),
                 crate::context::summary_prompt_section(conn, &task.group_id, &task.assignee_bot_id)?,
             )
         } else {

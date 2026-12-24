@@ -29,6 +29,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::Extension;
 use robroz_contract::{
     CreateMemory, Memories, Memory, MemoryKind, MemoryScope, MemorySource, MemoryStatus,
     UpdateMemory, MEMORY_TEXT_MAX,
@@ -238,6 +239,20 @@ pub(crate) fn shared_kept(conn: &Connection) -> rusqlite::Result<Vec<Memory>> {
     rows.collect()
 }
 
+/// Kept, not forgotten conversation-scoped memories (`conv:<group_id>`),
+/// strictly isolated to that single conversation. Newest `updatedAt` first.
+pub(crate) fn conversation_kept(
+    conn: &Connection,
+    group_id: &str,
+) -> rusqlite::Result<Vec<Memory>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} WHERE scope = ?1 AND status = 'kept' AND forgotten_at IS NULL {ORDER}"
+    ))?;
+    let scope = MemoryScope::for_conversation(group_id).to_string();
+    let rows = stmt.query_map([scope], from_row)?;
+    rows.collect()
+}
+
 /// Max length of a bro's own memory paragraph in the system prompt, in Unicode
 /// scalar values. Over this, oldest whole memories are dropped; a line is
 /// never cut.
@@ -426,8 +441,9 @@ pub(crate) enum ScopeFor {
     Skill,
 }
 
-/// Parse a scope and make sure a `bot:` scope names a bro that exists.
-/// `shared` is accepted for [`ScopeFor::Memory`] only. `Ok(Err(msg))` is a 400.
+/// Parse a scope and make sure a `bot:` scope names a bro that exists and a
+/// `conv:` scope names a group that exists. `shared` and `conv:<groupId>` are
+/// accepted for [`ScopeFor::Memory`] only. `Ok(Err(msg))` is a 400.
 pub(crate) fn checked_scope(
     conn: &Connection,
     raw: &str,
@@ -436,23 +452,97 @@ pub(crate) fn checked_scope(
     let Some(scope) = MemoryScope::parse(raw) else {
         return Ok(Err(BAD_SCOPE));
     };
-    if scope == MemoryScope::Shared && target != ScopeFor::Memory {
+    if matches!(scope, MemoryScope::Shared | MemoryScope::Conversation(_))
+        && target != ScopeFor::Memory
+    {
         return Ok(Err(BAD_SCOPE));
     }
-    if let MemoryScope::Bot(id) = &scope {
-        let exists = conn
-            .query_row(
-                "SELECT 1 FROM bots WHERE id = ?1 AND tenant_id = ?2",
-                params![id, TENANT_ID],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if !exists {
-            return Ok(Err(UNKNOWN_BOT));
+    match &scope {
+        MemoryScope::Bot(id) => {
+            let exists = conn
+                .query_row(
+                    "SELECT 1 FROM bots WHERE id = ?1 AND tenant_id = ?2",
+                    params![id, TENANT_ID],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !exists {
+                return Ok(Err(UNKNOWN_BOT));
+            }
         }
+        MemoryScope::Conversation(group_id) => {
+            let exists = conn
+                .query_row(
+                    "SELECT 1 FROM groups WHERE id = ?1 AND tenant_id = ?2",
+                    params![group_id, TENANT_ID],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if !exists {
+                return Ok(Err(robroz_contract::host_text::GROUP_NOT_FOUND));
+            }
+        }
+        _ => {}
     }
     Ok(Ok(scope.to_string()))
+}
+
+/// Like [`checked_scope`], plus enforces that `user` can access `conv:<groupId>`.
+fn checked_scope_for_user(
+    conn: &Connection,
+    raw: &str,
+    target: ScopeFor,
+    user: &crate::users::CurrentUser,
+) -> rusqlite::Result<Result<String, (StatusCode, &'static str)>> {
+    let Some(scope) = MemoryScope::parse(raw) else {
+        return Ok(Err((StatusCode::BAD_REQUEST, BAD_SCOPE)));
+    };
+    if matches!(scope, MemoryScope::Shared | MemoryScope::Conversation(_))
+        && target != ScopeFor::Memory
+    {
+        return Ok(Err((StatusCode::BAD_REQUEST, BAD_SCOPE)));
+    }
+    if let MemoryScope::Conversation(group_id) = &scope {
+        return match crate::groups::user_can_see_group(conn, group_id, user)? {
+            None => Ok(Err((
+                StatusCode::NOT_FOUND,
+                robroz_contract::host_text::GROUP_NOT_FOUND,
+            ))),
+            Some(false) => Ok(Err((
+                StatusCode::FORBIDDEN,
+                robroz_contract::host_text::NOT_GROUP_MEMBER,
+            ))),
+            Some(true) => Ok(Ok(scope.to_string())),
+        };
+    }
+    match checked_scope(conn, raw, target)? {
+        Ok(s) => Ok(Ok(s)),
+        Err(msg) => Ok(Err((StatusCode::BAD_REQUEST, msg))),
+    }
+}
+
+/// Check whether `user` may read or mutate a memory whose scope is `raw_scope`.
+fn check_existing_scope_access(
+    conn: &Connection,
+    raw_scope: &str,
+    user: &crate::users::CurrentUser,
+) -> rusqlite::Result<Result<(), (StatusCode, &'static str)>> {
+    if let Some(MemoryScope::Conversation(group_id)) = MemoryScope::parse(raw_scope) {
+        return match crate::groups::user_can_see_group(conn, &group_id, user)? {
+            None => Ok(Err((
+                StatusCode::NOT_FOUND,
+                robroz_contract::host_text::GROUP_NOT_FOUND,
+            ))),
+            Some(false) => Ok(Err((
+                StatusCode::FORBIDDEN,
+                robroz_contract::host_text::NOT_GROUP_MEMBER,
+            ))),
+            Some(true) => Ok(Ok(())),
+        };
+    }
+    Ok(Ok(()))
 }
 
 /// Bad JSON, a missing field or an unknown `kind` are all 400 here.
@@ -470,11 +560,13 @@ type ListQuery = std::collections::HashMap<String, String>;
 
 pub(crate) async fn list_memories(
     State(state): State<AppState>,
+    Extension(user): Extension<crate::users::CurrentUser>,
     Query(query): Query<ListQuery>,
 ) -> Response {
     let param = |key: &str| query.get(key).map(String::as_str).filter(|v| !v.is_empty());
     let mut filters = vec!["forgotten_at IS NULL".to_string()];
     let mut values: Vec<String> = Vec::new();
+    let mut requested_conv: Option<String> = None;
     if let Some(kind) = param("kind") {
         let Some(kind) = MemoryKind::parse(kind) else {
             return error_response(StatusCode::BAD_REQUEST, BAD_KIND);
@@ -487,6 +579,9 @@ pub(crate) async fn list_memories(
         let Some(scope) = MemoryScope::parse(scope) else {
             return error_response(StatusCode::BAD_REQUEST, BAD_SCOPE);
         };
+        if let MemoryScope::Conversation(ref gid) = scope {
+            requested_conv = Some(gid.clone());
+        }
         values.push(scope.to_string());
         filters.push(format!("scope = ?{}", values.len()));
     }
@@ -502,23 +597,53 @@ pub(crate) async fn list_memories(
     }
     let sql = format!("{SELECT} WHERE {} {ORDER}", filters.join(" AND "));
     let conn = lock_db(&state);
-    let result = (|| {
+    let result = (|| -> rusqlite::Result<Result<Memories, (StatusCode, &'static str)>> {
+        if let Some(ref gid) = requested_conv {
+            match crate::groups::user_can_see_group(&conn, gid, &user)? {
+                None => {
+                    return Ok(Err((
+                        StatusCode::NOT_FOUND,
+                        robroz_contract::host_text::GROUP_NOT_FOUND,
+                    )));
+                }
+                Some(false) => {
+                    return Ok(Err((
+                        StatusCode::FORBIDDEN,
+                        robroz_contract::host_text::NOT_GROUP_MEMBER,
+                    )));
+                }
+                Some(true) => {}
+            }
+        }
         let mut stmt = conn.prepare(&sql)?;
         let args: Vec<&dyn ToSql> = values.iter().map(|v| v as &dyn ToSql).collect();
-        let memories = stmt
+        let all = stmt
             .query_map(args.as_slice(), from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok::<_, rusqlite::Error>(Memories { memories })
+        let mut memories = Vec::with_capacity(all.len());
+        for m in all {
+            if requested_conv.is_none() {
+                if let Some(MemoryScope::Conversation(gid)) = MemoryScope::parse(&m.scope) {
+                    if crate::groups::user_can_see_group(&conn, &gid, &user)? != Some(true) {
+                        continue;
+                    }
+                }
+            }
+            memories.push(m);
+        }
+        Ok(Ok(Memories { memories }))
     })();
     drop(conn);
     match result {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(Err((status, msg))) => error_response(status, msg),
         Err(err) => db_error(err),
     }
 }
 
 pub(crate) async fn create_memory(
     State(state): State<AppState>,
+    Extension(user): Extension<crate::users::CurrentUser>,
     body: Result<axum::Json<CreateMemory>, JsonRejection>,
 ) -> Response {
     let axum::Json(body) = match body {
@@ -531,17 +656,17 @@ pub(crate) async fn create_memory(
     };
     let conn = lock_db(&state);
     let result = (|| {
-        let scope = match checked_scope(&conn, &body.scope, ScopeFor::Memory)? {
+        let scope = match checked_scope_for_user(&conn, &body.scope, ScopeFor::Memory, &user)? {
             Ok(scope) => scope,
-            Err(msg) => return Ok(Err(msg)),
+            Err(err) => return Ok(Err(err)),
         };
         if scope == MemoryScope::User.to_string() && body.kind != MemoryKind::Profile {
-            return Ok(Err(PROFILE_KIND));
+            return Ok(Err((StatusCode::BAD_REQUEST, PROFILE_KIND)));
         }
         if scope == MemoryScope::User.to_string()
             && profile_chars_without(&conn, None)? + text.chars().count() > PROFILE_MEMORY_MAX
         {
-            return Ok(Err(PROFILE_FULL));
+            return Ok(Err((StatusCode::BAD_REQUEST, PROFILE_FULL)));
         }
         let id = new_id();
         let now = now_rfc3339();
@@ -563,13 +688,14 @@ pub(crate) async fn create_memory(
     drop(conn);
     match result {
         Ok(Ok(memory)) => (StatusCode::CREATED, Json(memory)).into_response(),
-        Ok(Err(msg)) => error_response(StatusCode::BAD_REQUEST, msg),
+        Ok(Err((status, msg))) => error_response(status, msg),
         Err(err) => db_error(err),
     }
 }
 
 pub(crate) async fn update_memory(
     State(state): State<AppState>,
+    Extension(user): Extension<crate::users::CurrentUser>,
     AxumPath(id): AxumPath<String>,
     body: Result<axum::Json<UpdateMemory>, JsonRejection>,
 ) -> Response {
@@ -592,11 +718,14 @@ pub(crate) async fn update_memory(
         let Some(current) = load(&conn, &id)? else {
             return Ok(Err((StatusCode::NOT_FOUND, NOT_FOUND)));
         };
+        if let Err(err) = check_existing_scope_access(&conn, &current.scope, &user)? {
+            return Ok(Err(err));
+        }
         let scope = match body.scope.as_deref() {
             None => current.scope.clone(),
-            Some(raw) => match checked_scope(&conn, raw, ScopeFor::Memory)? {
+            Some(raw) => match checked_scope_for_user(&conn, raw, ScopeFor::Memory, &user)? {
                 Ok(scope) => scope,
-                Err(msg) => return Ok(Err((StatusCode::BAD_REQUEST, msg))),
+                Err(err) => return Ok(Err(err)),
             },
         };
         let kind = body.kind.unwrap_or(current.kind);
@@ -623,23 +752,29 @@ pub(crate) async fn update_memory(
 
 pub(crate) async fn forget_memory(
     State(state): State<AppState>,
+    Extension(user): Extension<crate::users::CurrentUser>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
     let mut conn = lock_db(&state);
-    let result = (|| {
+    let result = (|| -> rusqlite::Result<Result<bool, (StatusCode, &'static str)>> {
         let conn = conn.transaction()?;
         // The first forget time stands; forgetting again changes nothing.
-        let forgotten_at: Option<Option<String>> = conn
+        let row: Option<(String, Option<String>)> = conn
             .query_row(
-                "SELECT forgotten_at FROM memories WHERE id = ?1",
+                "SELECT scope, forgotten_at FROM memories WHERE id = ?1",
                 [&id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        match forgotten_at {
-            None => Ok(false),
-            Some(Some(_)) => Ok(true),
-            Some(None) => {
+        match row {
+            None => Ok(Ok(false)),
+            Some((scope, forgotten_at)) => {
+                if let Err(err) = check_existing_scope_access(&conn, &scope, &user)? {
+                    return Ok(Err(err));
+                }
+                if forgotten_at.is_some() {
+                    return Ok(Ok(true));
+                }
                 let now = now_rfc3339();
                 conn.execute(
                     "UPDATE memories SET forgotten_at = ?2 WHERE id = ?1",
@@ -653,14 +788,15 @@ pub(crate) async fn forget_memory(
                     &now,
                 )?;
                 conn.commit()?;
-                Ok::<_, rusqlite::Error>(true)
+                Ok(Ok(true))
             }
         }
     })();
     drop(conn);
     match result {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => error_response(StatusCode::NOT_FOUND, NOT_FOUND),
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => error_response(StatusCode::NOT_FOUND, NOT_FOUND),
+        Ok(Err((status, msg))) => error_response(status, msg),
         Err(err) => db_error(err),
     }
 }

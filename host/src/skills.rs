@@ -30,8 +30,10 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use robroz_contract::{
-    parse_skill_slug, CreateSkill, MemoryScope, MemorySource, MemoryStatus, Skill, Skills,
-    UpdateSkill, SKILL_INSTRUCTION_MAX, SKILL_TITLE_MAX,
+    parse_skill_slug, validate_skill_script_name, CreateSkill, MemoryScope, MemorySource,
+    MemoryStatus, Skill, SkillScript, SkillScriptMeta, SkillScriptRuntime, SkillScripts, Skills,
+    UpdateSkill, UpsertSkillScript, SKILL_INSTRUCTION_MAX, SKILL_SCRIPTS_PER_SKILL_MAX,
+    SKILL_SCRIPT_MAX_BYTES, SKILL_TITLE_MAX,
 };
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
@@ -59,12 +61,34 @@ pub(crate) const SCHEMA: &str = "
         created_at TEXT NOT NULL,
         PRIMARY KEY (group_id, slug)
     );
+    CREATE TABLE IF NOT EXISTS skill_scripts (
+        skill_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        content TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (skill_id, name)
+    );
 ";
 
 /// The last column is the open confirm card of a pending skill, if any.
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE skills ADD COLUMN source_task_id TEXT", []);
     let _ = conn.execute("ALTER TABLE skills ADD COLUMN steps_json TEXT", []);
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS skill_scripts (
+            skill_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            runtime TEXT NOT NULL,
+            content TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (skill_id, name)
+        );",
+    )?;
     Ok(())
 }
 
@@ -85,6 +109,11 @@ const BAD_SLUG: &str = robroz_contract::host_text::BAD_SLUG;
 const SLUG_TAKEN: &str = robroz_contract::host_text::SLUG_TAKEN;
 const NOT_FOUND: &str = robroz_contract::host_text::SKILL_NOT_FOUND;
 const GROUP_NOT_FOUND: &str = robroz_contract::host_text::GROUP_NOT_FOUND;
+const SCRIPT_NOT_FOUND: &str = robroz_contract::host_text::SKILL_SCRIPT_NOT_FOUND;
+const BAD_SCRIPT_NAME: &str = robroz_contract::host_text::BAD_SKILL_SCRIPT_NAME;
+const BAD_SCRIPT_RUNTIME: &str = robroz_contract::host_text::BAD_SKILL_SCRIPT_RUNTIME;
+const SCRIPT_TOO_LARGE: &str = robroz_contract::host_text::SKILL_SCRIPT_TOO_LARGE;
+const SCRIPTS_LIMIT: &str = robroz_contract::host_text::SKILL_SCRIPTS_LIMIT;
 fn bad_column(column: usize, text: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
         column,
@@ -119,22 +148,46 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Skill> {
     })
 }
 
+fn hydrate_scripts(conn: &Connection, mut skill: Skill) -> rusqlite::Result<Skill> {
+    let metas = load_script_metas(conn, &skill.id)?;
+    skill.scripts = if metas.is_empty() { None } else { Some(metas) };
+    Ok(skill)
+}
+
+fn hydrate_many(conn: &Connection, skills: Vec<Skill>) -> rusqlite::Result<Vec<Skill>> {
+    skills
+        .into_iter()
+        .map(|s| hydrate_scripts(conn, s))
+        .collect()
+}
+
 pub(crate) fn load_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<Skill>> {
-    conn.query_row(
-        &format!("{SELECT} WHERE id = ?1 AND forgotten_at IS NULL"),
-        [id],
-        from_row,
-    )
-    .optional()
+    let skill = conn
+        .query_row(
+            &format!("{SELECT} WHERE id = ?1 AND forgotten_at IS NULL"),
+            [id],
+            from_row,
+        )
+        .optional()?;
+    skill.map(|s| hydrate_scripts(conn, s)).transpose()
 }
 
 fn load_by_slug(conn: &Connection, slug: &str) -> rusqlite::Result<Option<Skill>> {
-    conn.query_row(
-        &format!("{SELECT} WHERE slug = ?1 AND forgotten_at IS NULL"),
-        [slug],
-        from_row,
-    )
-    .optional()
+    let skill = conn
+        .query_row(
+            &format!("{SELECT} WHERE slug = ?1 AND forgotten_at IS NULL"),
+            [slug],
+            from_row,
+        )
+        .optional()?;
+    skill.map(|s| hydrate_scripts(conn, s)).transpose()
+}
+
+fn load_by_id_or_slug(conn: &Connection, key: &str) -> rusqlite::Result<Option<Skill>> {
+    if let Some(s) = load_by_id(conn, key)? {
+        return Ok(Some(s));
+    }
+    load_by_slug(conn, key)
 }
 
 /// A live (not forgotten) skill with this slug, any status.
@@ -159,7 +212,8 @@ pub(crate) fn enabled_for(conn: &Connection, group_id: &str) -> rusqlite::Result
          {ORDER}"
     ))?;
     let rows = stmt.query_map([group_id], from_row)?;
-    rows.collect()
+    let skills: Vec<Skill> = rows.collect::<rusqlite::Result<_>>()?;
+    hydrate_many(conn, skills)
 }
 
 /// Kept, not forgotten skills a bro may use in this group: everyone's (`user`)
@@ -178,7 +232,8 @@ pub(crate) fn kept_for(
     ))?;
     let own = MemoryScope::for_bot(bot_id).to_string();
     let rows = stmt.query_map(params![group_id, own], from_row)?;
-    rows.collect()
+    let skills: Vec<Skill> = rows.collect::<rusqlite::Result<_>>()?;
+    hydrate_many(conn, skills)
 }
 
 /// Max length of the skill paragraph in the system prompt, in Unicode scalar
@@ -188,10 +243,23 @@ pub(crate) const SKILL_PROMPT_MAX: usize = 8000;
 const SKILL_PROMPT_HEADER: &str = "Your skills:";
 
 fn prompt_block(skill: &Skill) -> String {
-    format!(
+    let mut out = format!(
         "### {} ({})\n{}",
         skill.title, skill.slug, skill.instruction
-    )
+    );
+    if let Some(scripts) = skill.scripts.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str("\nScripts (read-only under /control/skills/");
+        out.push_str(&skill.slug);
+        out.push_str("/; execution still requires normal approval):");
+        for sc in scripts {
+            let short_sha: String = sc.sha256.chars().take(12).collect();
+            out.push_str(&format!(
+                "\n- /control/skills/{}/{} ({}, sha256={})",
+                skill.slug, sc.name, sc.runtime, short_sha
+            ));
+        }
+    }
+    out
 }
 
 /// The paragraph to append to the system prompt, or `None` when there is
@@ -276,7 +344,9 @@ pub(crate) async fn list_skills(
     let mut filters = vec!["forgotten_at IS NULL".to_string()];
     let mut values: Vec<String> = Vec::new();
     if let Some(scope) = param("scope") {
-        let Some(scope) = MemoryScope::parse(scope).filter(|s| *s != MemoryScope::Shared) else {
+        let Some(scope) = MemoryScope::parse(scope)
+            .filter(|s| !matches!(s, MemoryScope::Shared | MemoryScope::Conversation(_)))
+        else {
             return error_response(StatusCode::BAD_REQUEST, BAD_SCOPE);
         };
         values.push(scope.to_string());
@@ -297,9 +367,10 @@ pub(crate) async fn list_skills(
     let result = (|| {
         let mut stmt = conn.prepare(&sql)?;
         let args: Vec<&dyn ToSql> = values.iter().map(|v| v as &dyn ToSql).collect();
-        let skills = stmt
+        let raw = stmt
             .query_map(args.as_slice(), from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let skills = hydrate_many(&conn, raw)?;
         Ok::<_, rusqlite::Error>(Skills { skills })
     })();
     drop(conn);
@@ -537,6 +608,255 @@ pub(crate) async fn disable_skill(
             params![group_id, slug],
         )?;
         Ok::<_, rusqlite::Error>(Ok(()))
+    })();
+    drop(conn);
+    match result {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err((status, msg))) => error_response(status, msg),
+        Err(err) => db_error(err),
+    }
+}
+
+// ---- P0-2: Skill scripts ----
+
+fn script_meta_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillScriptMeta> {
+    let runtime_raw: String = row.get(1)?;
+    let size: i64 = row.get(3)?;
+    Ok(SkillScriptMeta {
+        name: row.get(0)?,
+        runtime: SkillScriptRuntime::from_wire(&runtime_raw),
+        sha256: row.get(2)?,
+        size_bytes: size.max(0) as u64,
+        updated_at: row.get(4)?,
+    })
+}
+
+fn load_script_metas(conn: &Connection, skill_id: &str) -> rusqlite::Result<Vec<SkillScriptMeta>> {
+    let mut stmt = conn.prepare(
+        "SELECT name, runtime, sha256, size_bytes, updated_at
+         FROM skill_scripts
+         WHERE skill_id = ?1
+         ORDER BY name ASC",
+    )?;
+    let rows = stmt.query_map([skill_id], script_meta_from_row)?;
+    rows.collect()
+}
+
+fn load_script(
+    conn: &Connection,
+    skill_id: &str,
+    name: &str,
+) -> rusqlite::Result<Option<SkillScript>> {
+    conn.query_row(
+        "SELECT name, runtime, sha256, size_bytes, updated_at, content
+         FROM skill_scripts
+         WHERE skill_id = ?1 AND name = ?2",
+        params![skill_id, name],
+        |row| {
+            let meta = script_meta_from_row(row)?;
+            let content: String = row.get(5)?;
+            Ok(SkillScript { meta, content })
+        },
+    )
+    .optional()
+}
+
+/// Materialize all attached scripts of the enabled skills for a task into
+/// `<control_dir>/skills/<slug>/<name>` (mounted read-only at `/control` in the
+/// runner container). Verifies SHA-256 before writing and sets read-only file
+/// permissions (`0o444` on Unix).
+pub(crate) fn materialize_scripts_for_task(
+    conn: &Connection,
+    skills: &[Skill],
+    control_dir: &std::path::Path,
+) -> std::io::Result<usize> {
+    let mut written = 0usize;
+    for skill in skills {
+        let Some(metas) = skill.scripts.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let dir = control_dir.join("skills").join(&skill.slug);
+        std::fs::create_dir_all(&dir)?;
+        for meta in metas {
+            if !validate_skill_script_name(&meta.name) {
+                continue;
+            }
+            let script = load_script(conn, &skill.id, &meta.name)
+                .map_err(|e| std::io::Error::other(format!("load skill script: {e}")))?;
+            let Some(script) = script else {
+                continue;
+            };
+            let actual_sha = robroz_policy::action_hash(&script.content);
+            if actual_sha != script.meta.sha256 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "skill script sha256 mismatch for {}/{}",
+                        skill.slug, script.meta.name
+                    ),
+                ));
+            }
+            let target = dir.join(&script.meta.name);
+            if target.exists() {
+                let _ = std::fs::remove_file(&target);
+            }
+            std::fs::write(&target, script.content.as_bytes())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444));
+            }
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+pub(crate) async fn list_skill_scripts(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let conn = lock_db(&state);
+    let result = (|| -> rusqlite::Result<Option<SkillScripts>> {
+        let Some(skill) = load_by_id_or_slug(&conn, &id)? else {
+            return Ok(None);
+        };
+        let scripts = load_script_metas(&conn, &skill.id)?;
+        Ok(Some(SkillScripts { scripts }))
+    })();
+    drop(conn);
+    match result {
+        Ok(Some(body)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok(None) => error_response(StatusCode::NOT_FOUND, NOT_FOUND),
+        Err(err) => db_error(err),
+    }
+}
+
+pub(crate) async fn get_skill_script(
+    State(state): State<AppState>,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+) -> Response {
+    if !validate_skill_script_name(&name) {
+        return error_response(StatusCode::BAD_REQUEST, BAD_SCRIPT_NAME);
+    }
+    let conn = lock_db(&state);
+    let result = (|| -> rusqlite::Result<Result<SkillScript, (StatusCode, &'static str)>> {
+        let Some(skill) = load_by_id_or_slug(&conn, &id)? else {
+            return Ok(Err((StatusCode::NOT_FOUND, NOT_FOUND)));
+        };
+        let Some(script) = load_script(&conn, &skill.id, &name)? else {
+            return Ok(Err((StatusCode::NOT_FOUND, SCRIPT_NOT_FOUND)));
+        };
+        Ok(Ok(script))
+    })();
+    drop(conn);
+    match result {
+        Ok(Ok(script)) => (StatusCode::OK, Json(script)).into_response(),
+        Ok(Err((status, msg))) => error_response(status, msg),
+        Err(err) => db_error(err),
+    }
+}
+
+pub(crate) async fn upsert_skill_script(
+    State(state): State<AppState>,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+    body: Result<axum::Json<UpsertSkillScript>, JsonRejection>,
+) -> Response {
+    if !validate_skill_script_name(&name) {
+        return error_response(StatusCode::BAD_REQUEST, BAD_SCRIPT_NAME);
+    }
+    let axum::Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => return body_error(rejection),
+    };
+    if matches!(body.runtime, SkillScriptRuntime::Other(_)) {
+        return error_response(StatusCode::BAD_REQUEST, BAD_SCRIPT_RUNTIME);
+    }
+    if body.content.len() > SKILL_SCRIPT_MAX_BYTES {
+        return error_response(StatusCode::BAD_REQUEST, SCRIPT_TOO_LARGE);
+    }
+    let sha256 = robroz_policy::action_hash(&body.content);
+    let size_bytes = body.content.len() as i64;
+    let now = now_rfc3339();
+
+    let conn = lock_db(&state);
+    let result = (|| -> rusqlite::Result<Result<SkillScript, (StatusCode, &'static str)>> {
+        let Some(skill) = load_by_id_or_slug(&conn, &id)? else {
+            return Ok(Err((StatusCode::NOT_FOUND, NOT_FOUND)));
+        };
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM skill_scripts WHERE skill_id = ?1 AND name = ?2)",
+            params![skill.id, name],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM skill_scripts WHERE skill_id = ?1",
+                [&skill.id],
+                |r| r.get(0),
+            )?;
+            if count as usize >= SKILL_SCRIPTS_PER_SKILL_MAX {
+                return Ok(Err((StatusCode::CONFLICT, SCRIPTS_LIMIT)));
+            }
+        }
+        conn.execute(
+            "INSERT INTO skill_scripts (skill_id, name, runtime, content, sha256, size_bytes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(skill_id, name) DO UPDATE SET
+                runtime = excluded.runtime,
+                content = excluded.content,
+                sha256 = excluded.sha256,
+                size_bytes = excluded.size_bytes,
+                updated_at = excluded.updated_at",
+            params![
+                skill.id,
+                name,
+                body.runtime.to_string(),
+                body.content,
+                sha256,
+                size_bytes,
+                now
+            ],
+        )?;
+        conn.execute(
+            "UPDATE skills SET updated_at = ?2 WHERE id = ?1",
+            params![skill.id, now],
+        )?;
+        let saved = load_script(&conn, &skill.id, &name)?.expect("just upserted");
+        Ok(Ok(saved))
+    })();
+    drop(conn);
+    match result {
+        Ok(Ok(script)) => (StatusCode::OK, Json(script)).into_response(),
+        Ok(Err((status, msg))) => error_response(status, msg),
+        Err(err) => db_error(err),
+    }
+}
+
+pub(crate) async fn delete_skill_script(
+    State(state): State<AppState>,
+    AxumPath((id, name)): AxumPath<(String, String)>,
+) -> Response {
+    if !validate_skill_script_name(&name) {
+        return error_response(StatusCode::BAD_REQUEST, BAD_SCRIPT_NAME);
+    }
+    let conn = lock_db(&state);
+    let result = (|| -> rusqlite::Result<Result<(), (StatusCode, &'static str)>> {
+        let Some(skill) = load_by_id_or_slug(&conn, &id)? else {
+            return Ok(Err((StatusCode::NOT_FOUND, NOT_FOUND)));
+        };
+        let n = conn.execute(
+            "DELETE FROM skill_scripts WHERE skill_id = ?1 AND name = ?2",
+            params![skill.id, name],
+        )?;
+        if n == 0 {
+            return Ok(Err((StatusCode::NOT_FOUND, SCRIPT_NOT_FOUND)));
+        }
+        conn.execute(
+            "UPDATE skills SET updated_at = ?2 WHERE id = ?1",
+            params![skill.id, now_rfc3339()],
+        )?;
+        Ok(Ok(()))
     })();
     drop(conn);
     match result {

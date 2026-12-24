@@ -121,6 +121,17 @@ pub const SECRET_NAME_MAX: &str = "密钥名称最多 64 个字";
 pub const SECRET_NAME_WHITESPACE: &str = "密钥名称里不能有空白";
 /// Skill slug already used.
 pub const SLUG_TAKEN: &str = "这个 slug 已经有了";
+/// Skill script does not exist (404).
+pub const SKILL_SCRIPT_NOT_FOUND: &str = "脚本不存在";
+/// Skill script filename is invalid (400).
+pub const BAD_SKILL_SCRIPT_NAME: &str =
+    "脚本名称不合法（仅允许 1–64 位字母、数字、点、下划线和连字符，不能以点开头或包含 ..）";
+/// Skill script runtime is invalid (400).
+pub const BAD_SKILL_SCRIPT_RUNTIME: &str = "runtime 只能是 sh、python 或 node";
+/// Skill script content exceeds 64 KiB (400).
+pub const SKILL_SCRIPT_TOO_LARGE: &str = "脚本内容不能超过 64 KiB";
+/// Skill already has the maximum number of scripts (409).
+pub const SKILL_SCRIPTS_LIMIT: &str = "每个技能最多只能附带 16 个脚本";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
 /// Memory scope names a bro that does not exist.
@@ -391,6 +402,11 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("SECRET_NAME_MAX", SECRET_NAME_MAX),
     ("SECRET_NAME_WHITESPACE", SECRET_NAME_WHITESPACE),
     ("SLUG_TAKEN", SLUG_TAKEN),
+    ("SKILL_SCRIPT_NOT_FOUND", SKILL_SCRIPT_NOT_FOUND),
+    ("BAD_SKILL_SCRIPT_NAME", BAD_SKILL_SCRIPT_NAME),
+    ("BAD_SKILL_SCRIPT_RUNTIME", BAD_SKILL_SCRIPT_RUNTIME),
+    ("SKILL_SCRIPT_TOO_LARGE", SKILL_SCRIPT_TOO_LARGE),
+    ("SKILL_SCRIPTS_LIMIT", SKILL_SCRIPTS_LIMIT),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),
