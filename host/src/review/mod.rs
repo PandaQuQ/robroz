@@ -60,6 +60,8 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         "review_state",
         "rule_id",
         "origin_group_id",
+        "summary_kind",
+        "subject",
     ] {
         let _ = conn.execute(
             &format!("ALTER TABLE approvals ADD COLUMN {column} TEXT"),
