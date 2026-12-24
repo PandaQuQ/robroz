@@ -31,7 +31,7 @@ When a message does name a bro, every bro in the group gets a turn. The bro name
 
 If the named bro already has an open task in the group (`queued`, `running` or `blocked`), the message is a follow-up: it attaches to that task instead of starting a new one. `Said.task` is the existing task, and `Said.appendedToTaskId` is set. The same rule applies in a DM, without `@`.
 
-When a bro posts a clean reply in a group (not silence, not a failed result), the other bros get a turn to join in. The speaker is not asked again, and neither are bros still waiting in the same round. A leading `@name` in that reply moves that bro to the front. This stops after two such rounds (`MAX_BRO_DEPTH = 2`). Silence, a failed result, a DM, `POST /api/groups/{id}/tasks`, and scheduled tasks do not open a new round.
+When a bro posts a clean reply in a group (not silence, not a failed result), the other bros get a turn to join in. The speaker is not asked again, and neither are bros still waiting in the same round. A leading `@name` in that reply moves that bro to the front, and the group shows a hand-off chip for it once that bro speaks; the chip opens the short hand-off conversation (the ask, the bro's progress lines and its reply). This stops after two such rounds (`MAX_BRO_DEPTH = 2`). Silence, a failed result, a DM, `POST /api/groups/{id}/tasks`, and scheduled tasks do not open a new round.
 
 A first-task walk-through is in [install.md](install.md#first-task). The code is `host/src/turns.rs` (`open_round`, `open_bro_round`).
 
