@@ -82,8 +82,8 @@ fn raise(
     let id = new_id();
     let now = now_rfc3339();
     conn.execute(
-        "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision, created_at, answered_at, rule_id, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, ?7, ?8)",
+        "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision, created_at, answered_at, rule_id, expires_at, summary_kind, subject)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, ?7, ?8, ?9, ?10)",
         params![
             id,
             SETTINGS_GROUP,
@@ -92,7 +92,9 @@ fn raise(
             text,
             now,
             rule_id,
-            super::expires_at(&now, super::approval_ttl())
+            super::expires_at(&now, super::approval_ttl()),
+            action,
+            text,
         ],
     )?;
     Ok(id)

@@ -15,6 +15,57 @@ use serde::{Deserialize, Serialize};
 use crate::{ApprovalDecision, Skill, APPROVAL_EXPIRED_REASON, SKILL_INSTRUCTION_MAX};
 
 // ---------------------------------------------------------------------------
+// #223 structured approval summary kind + subject
+// ---------------------------------------------------------------------------
+
+/// `summaryKind` on an `approval` event (#223): stable code describing the
+/// card's `summary` so clients can localise the card without matching Chinese
+/// prefixes. `summary` stays as before for older clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalSummaryKind {
+    /// Task external-write gate (`gate_task`); `subject` is the first plain line
+    /// of the prompt (absent when there is no ordinary line).
+    ExternalWrite,
+    /// MCP tool call gate (`gate_mcp_task`); `subject` is `<server>.<tool>`.
+    McpCall,
+    /// Settings auto-review allow-rule addition; `subject` is the rule text.
+    RuleAdd,
+    /// Settings auto-review allow-rule deletion; `subject` is the rule text.
+    RuleDelete,
+    /// Bro-written summary (`POST /api/approvals`); `subject` is the summary.
+    Custom,
+    /// A kind this client does not recognise; fall back to `summary`.
+    /// The host must never emit this variant.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ApprovalSummaryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExternalWrite => "external_write",
+            Self::McpCall => "mcp_call",
+            Self::RuleAdd => "rule_add",
+            Self::RuleDelete => "rule_delete",
+            Self::Custom => "custom",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "external_write" => Some(Self::ExternalWrite),
+            "mcp_call" => Some(Self::McpCall),
+            "rule_add" => Some(Self::RuleAdd),
+            "rule_delete" => Some(Self::RuleDelete),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // #226 expired approval cards
 // ---------------------------------------------------------------------------
 
@@ -1120,5 +1171,26 @@ mod tests {
             serde_json::from_value(json!({"body": "and check the logs", "appendToTaskId": "t1"}))
                 .unwrap();
         assert_eq!(append.append_to_task_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn approval_summary_kind_round_trips_and_tolerates_unknown() {
+        for (kind, wire) in [
+            (ApprovalSummaryKind::ExternalWrite, "external_write"),
+            (ApprovalSummaryKind::McpCall, "mcp_call"),
+            (ApprovalSummaryKind::RuleAdd, "rule_add"),
+            (ApprovalSummaryKind::RuleDelete, "rule_delete"),
+            (ApprovalSummaryKind::Custom, "custom"),
+        ] {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{wire}\""));
+            let back: ApprovalSummaryKind = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, kind);
+            assert_eq!(ApprovalSummaryKind::parse(wire), Some(kind));
+            assert_eq!(kind.as_str(), wire);
+        }
+        let unknown: ApprovalSummaryKind = serde_json::from_str("\"future_kind\"").unwrap();
+        assert_eq!(unknown, ApprovalSummaryKind::Unknown);
+        assert_eq!(ApprovalSummaryKind::parse("future_kind"), None);
     }
 }

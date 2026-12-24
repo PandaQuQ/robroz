@@ -20,10 +20,11 @@ pub use codes::{
     split_failure, CardStatusCode, DeliveryBadge, FailureCode, FailureData, FailureParams,
 };
 pub use v03::{
-    ApprovalExpireCause, ApprovalStatus, CompactResult, CompactSkipped, ContextPart,
-    ContextPartKind, ContextReport, HandoffEntry, HandoffRole, HandoffTranscript, HandoffVia,
-    QueuedMessageState, RecordedStep, RecordedStepKind, SaveSkillFromSteps, SlashCommand,
-    TaskSteps, UsageBucket, UsageGroupBy, UsageQuery, UsageReport, UsageRow, UsageTotals,
+    ApprovalExpireCause, ApprovalStatus, ApprovalSummaryKind, CompactResult, CompactSkipped,
+    ContextPart, ContextPartKind, ContextReport, HandoffEntry, HandoffRole, HandoffTranscript,
+    HandoffVia, QueuedMessageState, RecordedStep, RecordedStepKind, SaveSkillFromSteps,
+    SlashCommand, TaskSteps, UsageBucket, UsageGroupBy, UsageQuery, UsageReport, UsageRow,
+    UsageTotals,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1664,6 +1665,15 @@ pub enum Event {
         /// `expired`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expire_cause: Option<ApprovalExpireCause>,
+        /// v0.3 (#223): stable kind of `summary` so clients can localise the
+        /// card without matching Chinese prefixes. Absent from an older host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary_kind: Option<ApprovalSummaryKind>,
+        /// v0.3 (#223): variable part paired with `summaryKind` (for example
+        /// the first prompt line, `<server>.<tool>`, or rule text). Absent
+        /// when there is no variable part or from an older host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<String>,
     },
     /// Added with memories: a bro proposed something to remember; the person
     /// keeps it (`POST /api/approvals/{id}/approve`) or not (`/deny`), once.
@@ -2151,6 +2161,8 @@ mod tests {
                 status: None,
                 expired_at: None,
                 expire_cause: None,
+                summary_kind: None,
+                subject: None,
             },
             serde_json::json!({
                 "type": "approval",
@@ -2200,6 +2212,8 @@ mod tests {
                 status: None,
                 expired_at: None,
                 expire_cause: None,
+                summary_kind: None,
+                subject: None,
             },
             serde_json::json!({
                 "type": "approval",
