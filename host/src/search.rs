@@ -607,6 +607,19 @@ impl Tool for WebSearch {
     fn effect(&self) -> SideEffect {
         SideEffect::Outbound
     }
+    fn recorded_step(&self, args: &Value) -> Option<crate::recorded_steps::StepDraft> {
+        let detail = args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(crate::recorded_steps::sanitize_text)
+            .filter(|q| !q.is_empty());
+        Some(crate::recorded_steps::StepDraft {
+            kind: robroz_contract::v03::RecordedStepKind::Tool,
+            title: "搜索网页".to_string(),
+            detail,
+            tool: None,
+        })
+    }
     fn call(&self, args: &Value, ctx: &mut ToolCtx) -> Result<String, String> {
         let query = args
             .get("query")
@@ -658,6 +671,24 @@ impl Tool for WebFetch {
     }
     fn effect(&self) -> SideEffect {
         SideEffect::Outbound
+    }
+    fn recorded_step(&self, args: &Value) -> Option<crate::recorded_steps::StepDraft> {
+        let raw = args.get("url").and_then(Value::as_str).unwrap_or("");
+        let title = Url::parse(raw.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(|h| format!("打开 {h}")))
+            .unwrap_or_else(|| "打开网页".to_string());
+        let detail = if raw.trim().is_empty() {
+            None
+        } else {
+            Some(crate::recorded_steps::sanitize_url(raw))
+        };
+        Some(crate::recorded_steps::StepDraft {
+            kind: robroz_contract::v03::RecordedStepKind::PageOpen,
+            title,
+            detail,
+            tool: None,
+        })
     }
     fn call(&self, args: &Value, ctx: &mut ToolCtx) -> Result<String, String> {
         let raw = args

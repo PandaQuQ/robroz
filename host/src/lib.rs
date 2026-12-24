@@ -37,6 +37,7 @@ mod model_settings;
 mod progress;
 mod proposals;
 mod pump;
+pub mod recorded_steps;
 pub mod responder;
 pub mod review;
 mod router;
@@ -488,6 +489,11 @@ fn router_from(state: AppState) -> Router {
         .route("/api/usage/csv", get(usage::get_usage_csv))
         .route("/api/groups/{id}/stream", get(stream::stream_events))
         .route("/api/tasks/{id}/resume", post(resume_task))
+        .route("/api/tasks/{id}/steps", get(recorded_steps::get_task_steps))
+        .route(
+            "/api/tasks/{id}/skill",
+            post(recorded_steps::save_task_skill),
+        )
         .route("/api/schedules", post(create_schedule))
         .route("/api/groups/{id}/schedules", get(routines::list_schedules))
         .route("/api/schedules/{id}", patch(routines::update_schedule))
@@ -687,6 +693,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(memories::SCHEMA)?;
     memories::migrate(conn)?;
     conn.execute_batch(skills::SCHEMA)?;
+    skills::migrate(conn)?;
+    conn.execute_batch(recorded_steps::SCHEMA)?;
     let _ = conn.execute("ALTER TABLE tasks ADD COLUMN needs_setup TEXT", []);
     // PR-C3: `Status.startedAt`, when the current round first ran. No
     // backfill: a task already past its claim gets it on its next claim.

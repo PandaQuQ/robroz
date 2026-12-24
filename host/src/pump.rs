@@ -692,6 +692,14 @@ fn finish_start(
                 )
             });
         }
+        if !reply.recorded_steps.is_empty() {
+            db.with(|conn| {
+                for step in &reply.recorded_steps {
+                    crate::recorded_steps::record(conn, &task.id, step)?;
+                }
+                Ok::<(), rusqlite::Error>(())
+            })?;
+        }
         if let Some(pending) = reply.pending {
             let updated_at = newer_than(claimed_at);
             if let Err(err) = crate::mcp_tools::save_pending(control_dir, &pending) {
@@ -1216,6 +1224,7 @@ fn write_reply(
         pending,
         silent,
         router_failed,
+        recorded_steps: ctx.recorded_steps,
     }
 }
 
@@ -1323,6 +1332,8 @@ struct Reply {
     silent: bool,
     /// A Router step failed: the task ends with 「没写出结果」 and no delivery.
     router_failed: bool,
+    /// Steps executed during the model/tool loop (#231).
+    recorded_steps: Vec<crate::recorded_steps::NewStep>,
 }
 
 fn block_mcp_task(
