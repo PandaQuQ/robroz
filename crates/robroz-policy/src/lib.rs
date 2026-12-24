@@ -130,12 +130,17 @@ pub fn blocking_kind(line: &str) -> Option<&'static str> {
     }
 }
 
-/// Lowercase hex sha256 of the exact line bytes (no newline).
-pub fn action_hash(line: &str) -> String {
-    Sha256::digest(line.as_bytes())
+/// Lowercase hex sha256 of arbitrary raw bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Lowercase hex sha256 of the exact line bytes (no newline).
+pub fn action_hash(line: &str) -> String {
+    sha256_hex(line.as_bytes())
 }
 
 /// Where a task stops: a blocking action line nobody has taken over yet.

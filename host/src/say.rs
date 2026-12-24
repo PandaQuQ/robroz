@@ -118,12 +118,20 @@ pub(crate) async fn say(
     Json(input): Json<Say>,
 ) -> Response {
     let text = input.body.trim().to_string();
-    if text.is_empty() {
+    let image_ids = input.image_ids.unwrap_or_default();
+    if image_ids.len() > robroz_contract::IMAGE_ATTACHMENTS_PER_MESSAGE_MAX {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            robroz_contract::host_text::TOO_MANY_IMAGES,
+        );
+    }
+    if text.is_empty() && image_ids.is_empty() {
         return error_response(
             StatusCode::BAD_REQUEST,
             robroz_contract::host_text::NEED_TEXT,
         );
     }
+    let requested_thread_root = input.thread_root_id.clone();
     // Pressing "append" names the task, so no bro needs picking.
     let picked = match input.append_to_task_id {
         Some(_) => None,
@@ -138,6 +146,29 @@ pub(crate) async fn say(
         if !group_exists(&tx, &group_id)? {
             return Ok(Outcome::NoGroup);
         }
+        let thread_root_id = match requested_thread_root.as_deref() {
+            Some(root_id) => match crate::threads::validate_thread_root(&tx, &group_id, root_id)? {
+                Ok(valid) => Some(valid),
+                Err(crate::threads::ThreadRootError::NotFound) => return Ok(Outcome::NoThread),
+                Err(crate::threads::ThreadRootError::NestedReply) => {
+                    return Ok(Outcome::BadThreadRoot);
+                }
+            },
+            None => None,
+        };
+        let attachments = if image_ids.is_empty() {
+            Vec::new()
+        } else {
+            match crate::images::validate_and_load_for_say(&tx, &group_id, &image_ids)? {
+                Ok(list) => list,
+                Err(crate::images::ImageSayError::TooManyImages) => {
+                    return Ok(Outcome::TooManyImages);
+                }
+                Err(crate::images::ImageSayError::NotFound) => {
+                    return Ok(Outcome::ImageNotFound);
+                }
+            }
+        };
         let now = now_rfc3339();
         let (routed, in_group, single) = assignee(&tx, &group_id, &text, picked.as_ref())?;
         // "Append": the named task must be open and here. An `@名字` does
@@ -156,23 +187,27 @@ pub(crate) async fn say(
             created_at: now.clone(),
             author_user_id: Some(user.0.clone()),
             author_name: crate::users::load(&tx, &user.0)?.map(|(name, _)| name),
-            thread_root_id: None,
+            thread_root_id: thread_root_id.clone(),
             thread_reply_count: None,
             thread_last_reply_at: None,
-            images: None,
+            images: (!attachments.is_empty()).then_some(attachments.clone()),
         };
         tx.execute(
-            "INSERT INTO messages (id, group_id, kind, body, created_at, author_user_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO messages (id, group_id, kind, body, created_at, author_user_id, thread_root_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 message.id,
                 group_id,
                 message.kind.as_str(),
                 message.body,
                 now,
-                user.0
+                user.0,
+                thread_root_id
             ],
         )?;
+        if !attachments.is_empty() {
+            crate::images::attach_to_message(&tx, &message.id, &attachments)?;
+        }
         let mut appended_to_task_id = None;
         let mut queue_id = None;
         // Whether the round names its first bro with `@名字` (all members
@@ -224,9 +259,9 @@ pub(crate) async fn say(
                     state: TaskState::Queued,
                 };
                 tx.execute(
-                    "INSERT INTO tasks (id, group_id, assignee_bot_id, prompt, state, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                    params![task.id, group_id, task.assignee_bot_id, task.prompt, task.state.as_str(), now],
+                    "INSERT INTO tasks (id, group_id, assignee_bot_id, prompt, state, created_at, updated_at, thread_root_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                    params![task.id, group_id, task.assignee_bot_id, task.prompt, task.state.as_str(), now, thread_root_id],
                 )?;
                 Some(task)
             }
@@ -270,6 +305,22 @@ pub(crate) async fn say(
             StatusCode::NOT_FOUND,
             robroz_contract::host_text::GROUP_NOT_FOUND,
         ),
+        Ok(Outcome::NoThread) => error_response(
+            StatusCode::NOT_FOUND,
+            robroz_contract::host_text::THREAD_NOT_FOUND,
+        ),
+        Ok(Outcome::BadThreadRoot) => error_response(
+            StatusCode::BAD_REQUEST,
+            robroz_contract::host_text::BAD_THREAD_ROOT,
+        ),
+        Ok(Outcome::TooManyImages) => error_response(
+            StatusCode::BAD_REQUEST,
+            robroz_contract::host_text::TOO_MANY_IMAGES,
+        ),
+        Ok(Outcome::ImageNotFound) => error_response(
+            StatusCode::NOT_FOUND,
+            robroz_contract::host_text::IMAGE_ATTACHMENT_NOT_FOUND,
+        ),
         Ok(Outcome::AppendClosed) => (
             StatusCode::CONFLICT,
             axum::Json(serde_json::json!({
@@ -285,6 +336,10 @@ pub(crate) async fn say(
 
 enum Outcome {
     NoGroup,
+    NoThread,
+    BadThreadRoot,
+    TooManyImages,
+    ImageNotFound,
     AppendClosed,
     Said(Box<Said>),
 }

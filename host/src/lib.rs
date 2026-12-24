@@ -31,6 +31,7 @@ pub(crate) mod follow_ups;
 pub mod group_projection;
 mod groups;
 mod handoff;
+mod images;
 mod mcp;
 mod mcp_tools;
 mod memories;
@@ -55,6 +56,7 @@ mod skills;
 mod steps;
 pub mod stream;
 mod text;
+mod threads;
 mod timeouts;
 mod tools;
 pub mod turns;
@@ -483,6 +485,21 @@ fn router_from(state: AppState) -> Router {
             post(context::compact_context),
         )
         .route("/api/groups/{id}/events", get(list_events))
+        .route("/api/groups/{id}/threads", get(threads::list_threads))
+        .route(
+            "/api/groups/{id}/threads/{root_id}",
+            get(threads::get_thread_events),
+        )
+        .route(
+            "/api/groups/{id}/attachments/images",
+            post(images::upload_image).layer(axum::extract::DefaultBodyLimit::max(
+                images::UPLOAD_BODY_LIMIT,
+            )),
+        )
+        .route(
+            "/api/groups/{id}/attachments/images/{attachment_id}",
+            get(images::get_image),
+        )
         .route(
             "/api/groups/{id}/handoffs/{handoff_id}/transcript",
             get(handoff::transcript_route),
@@ -744,6 +761,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(context::SCHEMA)?;
     conn.execute_batch(usage::SCHEMA)?;
     groups::migrate(conn)?;
+    threads::migrate(conn)?;
+    images::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
     Ok(())
@@ -1283,8 +1302,21 @@ async fn list_events(
             robroz_contract::host_text::SINCE_INVALID,
         );
     };
+    let include_thread_replies = query
+        .get("includeThreadReplies")
+        .map(|v| {
+            let v = v.trim();
+            v.eq_ignore_ascii_case("true") || v == "1"
+        })
+        .unwrap_or(false);
     let conn = lock_db(&state);
-    let result = group_events(&conn, &group_id, since.as_deref()).map(|found| {
+    let result = group_cards_with_threads(
+        &conn,
+        &group_id,
+        since.as_deref().map_or(Cards::All, Cards::Since),
+        include_thread_replies,
+    )
+    .map(|found| {
         found.map(|timed| Events {
             events: timed.into_iter().map(|item| item.event).collect(),
         })
@@ -1304,6 +1336,7 @@ async fn list_events(
 /// Every card in a group, oldest first, optionally only those that changed after
 /// `since` (normalised RFC3339 millis). `None` when the group does not exist.
 /// Shared by `GET …/events` and the live stream.
+#[cfg(test)]
 fn group_events(
     conn: &Connection,
     group_id: &str,
@@ -1314,7 +1347,7 @@ fn group_events(
 
 /// Which cards [`group_cards`] builds.
 #[derive(Clone, Copy)]
-enum Cards<'a> {
+pub(crate) enum Cards<'a> {
     All,
     /// Changed after this normalised RFC 3339 time (`?since=`).
     Since(&'a str),
@@ -1330,9 +1363,27 @@ fn group_cards(
     group_id: &str,
     which: Cards<'_>,
 ) -> rusqlite::Result<Option<Vec<TimedEvent>>> {
+    group_cards_with_threads(conn, group_id, which, true)
+}
+
+pub(crate) fn group_cards_with_threads(
+    conn: &Connection,
+    group_id: &str,
+    which: Cards<'_>,
+    include_thread_replies: bool,
+) -> rusqlite::Result<Option<Vec<TimedEvent>>> {
     if !group_exists(conn, group_id)? {
         return Ok(None);
     }
+    let root_stats = threads::load_root_stats(conn, group_id)?;
+    let (hidden_thread_tasks, hidden_thread_queues) = if include_thread_replies {
+        (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        )
+    } else {
+        threads::thread_card_ids(conn, group_id)?
+    };
     let (since, only) = match which {
         Cards::All => (None, None),
         Cards::Since(since) => (Some(since), None),
@@ -1357,16 +1408,32 @@ fn group_cards(
     let mut timed = Vec::new();
 
     {
+        let thread_filter = if include_thread_replies {
+            ""
+        } else {
+            " AND m.thread_root_id IS NULL"
+        };
         let mut message_stmt = conn.prepare(&format!(
-            "SELECT m.id, m.kind, m.body, m.created_at, m.author_user_id, u.name
+            "SELECT m.id, m.kind, m.body, m.created_at, m.author_user_id, u.name, m.thread_root_id
                  FROM messages m LEFT JOIN users u ON u.id = m.author_user_id
-                 WHERE {} = ?1{}",
+                 WHERE {} = ?1{}{}",
             by_group("m.group_id"),
-            id_filter("m.id")
+            id_filter("m.id"),
+            thread_filter
         ))?;
+        let mut msg_ids = Vec::new();
         let messages = message_stmt.query_map(args(), |row| {
             let id: String = row.get(0)?;
             let created_at: String = row.get(3)?;
+            let thread_root_id: Option<String> = row.get(6)?;
+            let (thread_reply_count, thread_last_reply_at) = if thread_root_id.is_none() {
+                root_stats
+                    .get(&id)
+                    .map(|(c, t)| (Some(*c), Some(t.clone())))
+                    .unwrap_or((None, None))
+            } else {
+                (None, None)
+            };
             Ok(TimedEvent {
                 changed_at: created_at.clone(),
                 created_at: created_at.clone(),
@@ -1378,15 +1445,25 @@ fn group_cards(
                     created_at,
                     author_user_id: row.get(4)?,
                     author_name: row.get(5)?,
-                    thread_root_id: None,
-                    thread_reply_count: None,
-                    thread_last_reply_at: None,
+                    thread_root_id,
+                    thread_reply_count,
+                    thread_last_reply_at,
                     images: None,
                 },
             })
         })?;
         for item in messages {
-            timed.push(item?);
+            let ev = item?;
+            msg_ids.push(ev.id.clone());
+            timed.push(ev);
+        }
+        if !msg_ids.is_empty() {
+            let mut img_map = images::load_for_messages(conn, group_id, &msg_ids)?;
+            for item in &mut timed {
+                if let Event::Message { id, images, .. } = &mut item.event {
+                    *images = img_map.remove(id.as_str()).filter(|v| !v.is_empty());
+                }
+            }
         }
     }
 
@@ -1519,6 +1596,18 @@ fn group_cards(
     timed.extend(proposals::timed_events(conn, group_id)?);
     timed.extend(queue::timed_events(conn, group_id)?);
     timed.extend(handoff::timed_events(conn, group_id)?);
+    if !hidden_thread_tasks.is_empty() || !hidden_thread_queues.is_empty() {
+        timed.retain(|item| {
+            if let Event::Queue { message_id, .. } = &item.event {
+                if hidden_thread_queues.contains(message_id) {
+                    return false;
+                }
+            }
+            threads::event_task_id(&item.event)
+                .map(|tid| !hidden_thread_tasks.contains(tid))
+                .unwrap_or(true)
+        });
+    }
     if let Some(since) = since {
         timed.retain(|item| item.changed_at.as_str() > since);
     }
@@ -1539,6 +1628,8 @@ fn group_cards(
 mod owner_tests;
 #[cfg(test)]
 mod wave1_tests;
+#[cfg(test)]
+mod wave2_tests;
 
 #[cfg(test)]
 mod tests {
