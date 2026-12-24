@@ -670,6 +670,27 @@ fn finish_start(
                 ],
             )
         })?;
+        if reply.failure.is_none() {
+            let reply_text =
+                std::fs::read_to_string(robroz_runner::reply_path(control_dir)).unwrap_or_default();
+            let input_tokens = crate::usage::estimate_tokens(robroz_model::SYSTEM_PROMPT)
+                + crate::usage::estimate_tokens(&task.prompt);
+            let output_tokens = crate::usage::estimate_tokens(&reply_text);
+            let _ = db.with(|conn| {
+                let model_name = crate::model_settings::effective_config(conn)
+                    .ok()
+                    .and_then(|c| c.model)
+                    .unwrap_or_else(|| "unknown".to_string());
+                crate::usage::record_for_bot(
+                    conn,
+                    &task.assignee_bot_id,
+                    &model_name,
+                    input_tokens,
+                    output_tokens,
+                    true,
+                )
+            });
+        }
         if let Some(pending) = reply.pending {
             let updated_at = newer_than(claimed_at);
             if let Err(err) = crate::mcp_tools::save_pending(control_dir, &pending) {
