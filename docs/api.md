@@ -1327,6 +1327,15 @@ curl -s $B/api/settings/review-rules
 # {"rules":[{"id":"<ruleId>","text":"允许合并 CI 全绿的 PR","createdAt":"2026-11-24T10:00:00.000Z"}]}
 ```
 
+#### GET /api/settings/review-rules/pending
+
+Lists pending (unanswered, non-expired) `rule_add` and `rule_delete` confirmation cards, oldest first. Each item has the same `approval` object shape as `GET /api/approvals/{id}`.
+
+```sh
+curl -s $B/api/settings/review-rules/pending
+# {"approvals":[{"kind":"approval","id":"<approvalId>","botId":"settings","botName":"设置","action":"rule_add","summary":"允许合并 CI 全绿的 PR","decision":null,"status":"pending","createdAt":"...","expiresAt":"..."}]}
+```
+
 #### POST /api/settings/review-rules
 
 | Request field | Type | Required | Notes |

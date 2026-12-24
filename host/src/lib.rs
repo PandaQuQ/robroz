@@ -510,6 +510,10 @@ fn router_from(state: AppState) -> Router {
             get(review::rules::list_rules).post(review::rules::create_rule),
         )
         .route(
+            "/api/settings/review-rules/pending",
+            get(review::rules::list_pending),
+        )
+        .route(
             "/api/settings/review-rules/{id}",
             axum::routing::delete(review::rules::delete_rule),
         )

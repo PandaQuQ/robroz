@@ -502,6 +502,14 @@ pub struct ReviewRules {
     pub rules: Vec<ReviewRule>,
 }
 
+/// `GET /api/settings/review-rules/pending`: unanswered, non-expired
+/// `rule_add` and `rule_delete` confirmation cards, oldest first.
+/// Each item is an [`Event::Approval`] in the same shape as `GET /api/approvals/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingReviewRules {
+    pub approvals: Vec<Event>,
+}
+
 /// `POST /api/settings/review-rules` body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateReviewRule {

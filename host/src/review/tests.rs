@@ -1428,3 +1428,83 @@ async fn a_newer_card_with_another_action_for_the_same_task_does_not_supersede()
         )
     );
 }
+
+#[tokio::test]
+async fn pending_review_rules_lists_unanswered_non_expired_rule_cards_only() {
+    let h = harness();
+
+    // Empty initially.
+    let (status, body) = h
+        .call("GET", "/api/settings/review-rules/pending", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["approvals"].as_array().unwrap().len(), 0);
+
+    // Raise a rule_add card -> appears in pending and matches GET /api/approvals/{id}.
+    let add1 = h.propose("允许合并 CI 全绿的 PR").await;
+    let (status, body) = h
+        .call("GET", "/api/settings/review-rules/pending", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let approvals = body["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0], h.card(&add1).await);
+    assert_eq!(approvals[0]["action"], "rule_add");
+    assert_eq!(approvals[0]["status"], "pending");
+
+    // Approve add1 -> leaves pending, creates confirmed rule.
+    let (status, _) = h.answer(&add1, "approve").await;
+    assert_eq!(status, StatusCode::OK);
+    let rules = h.rules().await;
+    assert_eq!(rules.len(), 1);
+    let rule_id = rules[0]["id"].as_str().unwrap().to_string();
+
+    // Raise both a rule_add and a rule_delete -> both appear oldest first.
+    let add2 = h.propose("允许运行只读测试").await;
+    let (status, del_body) = h
+        .call(
+            "DELETE",
+            &format!("/api/settings/review-rules/{rule_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let del1 = del_body["approvalId"].as_str().unwrap().to_string();
+
+    let (status, body) = h
+        .call("GET", "/api/settings/review-rules/pending", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let approvals = body["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 2);
+    assert_eq!(approvals[0]["id"], add2);
+    assert_eq!(approvals[0]["action"], "rule_add");
+    assert_eq!(approvals[1]["id"], del1);
+    assert_eq!(approvals[1]["action"], "rule_delete");
+
+    // Deny add2 -> only del1 remains.
+    let (status, _) = h.answer(&add2, "deny").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = h
+        .call("GET", "/api/settings/review-rules/pending", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let approvals = body["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["id"], del1);
+
+    // Backdate del1's expires_at into the past -> excluded even before expiry sweep runs.
+    {
+        let conn = h.host.db.lock().unwrap();
+        conn.execute(
+            "UPDATE approvals SET expires_at = '2000-01-01T00:00:00.000Z' WHERE id = ?1",
+            [&del1],
+        )
+        .unwrap();
+    }
+    let (status, body) = h
+        .call("GET", "/api/settings/review-rules/pending", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["approvals"].as_array().unwrap().len(), 0);
+}
