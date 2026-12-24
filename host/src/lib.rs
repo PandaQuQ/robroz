@@ -20,6 +20,7 @@ mod approvals;
 pub mod auth;
 mod bros;
 mod choices;
+mod context;
 mod env_num;
 mod error_code;
 pub mod event_log;
@@ -467,6 +468,14 @@ fn router_from(state: AppState) -> Router {
         .route("/api/groups/{id}/messages", post(post_message))
         .route("/api/groups/{id}/tasks", post(create_task))
         .route("/api/groups/{id}/say", post(say::say))
+        .route(
+            "/api/groups/{id}/bros/{bot_id}/context",
+            get(context::get_context),
+        )
+        .route(
+            "/api/groups/{id}/bros/{bot_id}/compact",
+            post(context::compact_context),
+        )
         .route("/api/groups/{id}/events", get(list_events))
         .route(
             "/api/groups/{id}/handoffs/{handoff_id}/transcript",
@@ -699,6 +708,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(handoff::SCHEMA)?;
     conn.execute_batch(router::SCHEMA)?;
     conn.execute_batch(timeouts::SCHEMA)?;
+    conn.execute_batch(context::SCHEMA)?;
     conn.execute_batch(usage::SCHEMA)?;
     groups::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
