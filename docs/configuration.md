@@ -91,6 +91,22 @@ How to use the settings API, with curl examples, is in [search-and-mcp.md, How t
 
 The prompt does not go through the environment. The host writes it to `ROBROZ_CONTROL/{taskId}/prompt.txt`, and the runner only reads `/control/prompt.txt` in the container. `ROBROZ_PROMPT` appears in the code only in a test assertion, which checks that this variable is **not** passed into the container; do not set it, and setting it has no effect.
 
+
+### Memory retrieval
+
+When a bro's `You remember:` block (`bot:<assignee>` + `shared`) exceeds the 4,000-character prompt budget, the host selects entries by relevance to the current task prompt. Local SQLite FTS5 is the default (free, offline, zero extra setup); vector embeddings are optional and off by default.
+
+| Variable | Read at | Default | Meaning | Example |
+| --- | --- | --- | --- | --- |
+| `ROBROZ_MEMORY_RETRIEVAL` | planned (`host/src/memories.rs`) | `fts5` | Retrieval mode for memories over the 4,000-character budget: `fts5` (local SQLite FTS5, default), `vector` (embedding cosine similarity), or `hybrid` (FTS5 + vector RRF). Case-insensitive; any other or empty value keeps `fts5`. | `hybrid` |
+| `ROBROZ_MEMORY_EMBED_BASE_URL` | planned (`host/src/memories.rs`) | unset (falls back to `ROBROZ_MODEL_BASE_URL`) | OpenAI-compatible base URL for embeddings (`{url}/embeddings`), used only when `ROBROZ_MEMORY_RETRIEVAL` is `vector` or `hybrid`. Must start with `http://` or `https://`; a trailing `/` is stripped. | `https://api.openai.com/v1` |
+| `ROBROZ_MEMORY_EMBED_MODEL` | planned (`host/src/memories.rs`) | unset | Embedding model name used for `vector` / `hybrid` mode. If unset when vector mode is selected, the host logs a warning and falls back to `fts5`. | `text-embedding-3-small` |
+| `ROBROZ_MEMORY_EMBED_KEY` | planned (`host/src/memories.rs`) | unset (falls back to `ROBROZ_MODEL_KEY`; optional for local endpoints such as Ollama) | API key for the embeddings endpoint. Must not contain whitespace; never appears in logs or error text. | `<your-key>` |
+| `ROBROZ_MEMORY_EMBED_KEY_FILE` | planned (`host/src/memories.rs`) | unset | Read the embeddings API key from this file (same rules as `ROBROZ_MODEL_KEY_FILE`). Cannot be set together with `ROBROZ_MEMORY_EMBED_KEY`. Prefer the file. | `/etc/robroz/embed-key` |
+| `ROBROZ_MEMORY_EMBED_TIMEOUT_MS` | planned (`host/src/memories.rs`) | `5000` | Timeout in milliseconds for an embedding request before silently falling back to `fts5`. A value that is not a positive integer keeps the default. | `3000` |
+
+Vector or hybrid failures (missing model, network error, non-2xx response, timeout) never fail a task: the host logs a warning without any key value and falls back to local `fts5` (and then newest-first recency if FTS5 has no hits).
+
 ## Client (robroz-client)
 
 The client's variables (`ROBROZ_HOST`, `ROBROZ_TOKEN`, `ROBROZ_LANG`, `ROBROZ_CONFIG_DIR` and others) and its saved preference files are in the client repository's [configuration.md](https://github.com/PandaQuQ/robroz-client/blob/main/docs/configuration.md).
