@@ -454,14 +454,11 @@ fn encode_embedding(vec: &[f32]) -> Vec<u8> {
 }
 
 fn decode_embedding(bytes: &[u8]) -> Option<Vec<f32>> {
-    if bytes.is_empty() || bytes.len() % 4 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return None;
     }
-    let mut out = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
-        out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
-    Some(out)
+    let (chunks, _) = bytes.as_chunks::<4>();
+    Some(chunks.iter().map(|&c| f32::from_le_bytes(c)).collect())
 }
 
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
@@ -632,7 +629,7 @@ fn vector_rank_ids(
             }
             tx.commit()
         });
-        for (m, v) in missing.into_iter().zip(vecs.into_iter()) {
+        for (m, v) in missing.into_iter().zip(vecs) {
             cached.insert(m.id.clone(), v);
         }
     }
@@ -684,6 +681,7 @@ mod tests {
         conn
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_mem(
         conn: &Connection,
         id: &str,
