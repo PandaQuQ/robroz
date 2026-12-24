@@ -81,6 +81,7 @@ pub struct Host {
     image: String,
     get_limit: u64,
     token: Option<auth::ApiToken>,
+    trusted_proxies: auth::TrustedProxies,
     model: Option<Arc<dyn robroz_model::Model>>,
     mcp: Arc<dyn crate::mcp_tools::McpRuntime>,
     /// Set by [`Host::with_offloaded_steps`]: model steps run off the pump
@@ -144,6 +145,7 @@ impl Host {
             image: image.into(),
             get_limit: get_limit_from_env(),
             token: None,
+            trusted_proxies: auth::TrustedProxies::default(),
             model: None,
             mcp: crate::mcp_tools::real_mcp(),
             offload: None,
@@ -174,6 +176,12 @@ impl Host {
     /// Require `Authorization: Bearer <token>` on every request. `None` keeps it open.
     pub fn with_token(mut self, token: Option<auth::ApiToken>) -> Self {
         self.token = token;
+        self
+    }
+
+    /// Reverse proxies allowed to supply `X-Forwarded-For` for token rate limiting (#234).
+    pub fn with_trusted_proxies(mut self, trusted_proxies: auth::TrustedProxies) -> Self {
+        self.trusted_proxies = trusted_proxies;
         self
     }
 
@@ -321,7 +329,12 @@ impl Host {
             open_streams: self.open_streams.clone(),
         })
         .layer(axum::middleware::from_fn(users::identify));
-        auth::require_token(router, self.token.clone())
+        auth::require_token_with_config(
+            router,
+            self.token.clone(),
+            auth::AuthRateLimiter::default(),
+            self.trusted_proxies.clone(),
+        )
             .layer(axum::middleware::from_fn(error_code::add_error_code))
     }
 
