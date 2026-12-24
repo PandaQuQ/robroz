@@ -661,6 +661,6 @@ Wave 1（P0-1 / P0-2 / P0-3）与 P1-3 已全部合入收口；Wave 2（P1-1 / P
 | P0-2 | 技能可执行脚本（Skill Scripts） | `Skill.scripts?`、`GET/PUT/DELETE /api/skills/{id}/scripts/{name}`（只读 `0444` + SHA-256 + 走 Auto-review 审批链 + 5 个 `SKILL_SCRIPT_*` 错误码） | 已完成（`robroz#269` `b4d3a43a` + `robroz-client#54` `94bd9494`） |
 | P0-3 | 跨会话任务总览与深链接（Cross-Session Tasks & Deep Link） | `GET /api/tasks`、`CrossSessionTask`、`robroz://task/{taskId}` | 已完成（`robroz#269` `b4d3a43a` + `robroz-client#55` `b322f0ca`） |
 | P1-3 | 群成员 / 群主 / 协议水位面板（People & Protocol Status） | 复用 `#266` `GET /api/groups/{id}/protocol-status` 与 `PATCH /api/groups/{id}/leader` | 已完成（`robroz#266` `bc030438` + `robroz-client#52` `1a58d272`） |
-| P1-1 | 群聊话题分支（Group Topic Threads） | `threadRootId` / `threadReplyCount` / `threadLastReplyAt`、`GET /api/groups/{id}/threads`、`GET /api/groups/{id}/threads/{rootMessageId}` | `contract-v0.4.5` 契约已定义，待后端/客户端实现 |
-| P1-2 | 图片分组附件（Grouped Image Attachments） | `ImageAttachment`、`POST/GET /api/groups/{id}/attachments/images`、`Say.imageIds` / `Message.images`（单条最多 9 张、单张 ≤ 10 MiB） | `contract-v0.4.5` 契约已定义，待后端/客户端实现 |
-| Wave 3 | P2-1 聊天气泡内凭据与自定义 MCP 卡片、P2-2 移动端语音输入与紧凑审批卡 | `contract-v0.4.6`（后续迭代） | 排队中 |
+| P1-1 | 群聊话题分支（Group Topic Threads） | `threadRootId` / `threadReplyCount` / `threadLastReplyAt`、`GET /api/groups/{id}/threads`、`GET /api/groups/{id}/threads/{rootMessageId}` | 已完成（`robroz#271` `bbca2f71` + `robroz-client#56` `f2d305d1`） |
+| P1-2 | 图片分组附件（Grouped Image Attachments） | `ImageAttachment`、`POST/GET /api/groups/{id}/attachments/images`、`Say.imageIds` / `Message.images`（单条最多 9 张、单张 ≤ 10 MiB） | 后端已完成（`robroz#271` `bbca2f71`），客户端 PR `robroz-client#57` 待合 |
+| Wave 3 | P2-1 聊天气泡内凭据与自定义 MCP 卡片、P2-2 移动端语音输入与紧凑审批卡 | `contract-v0.4.6`（`crates/robroz-contract/src/v046.rs` + `docs/api.md#v046-additions`） | 契约已定义，待后端/客户端实现 |

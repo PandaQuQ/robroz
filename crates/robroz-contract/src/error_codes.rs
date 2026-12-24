@@ -85,6 +85,27 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         host_text::IMAGE_ATTACHMENT_NOT_FOUND,
         "image_attachment_not_found",
     ),
+    (
+        host_text::SECRET_REQUEST_NOT_FOUND,
+        "secret_request_not_found",
+    ),
+    (
+        host_text::SECRET_REQUEST_ALREADY_ANSWERED,
+        "secret_request_already_answered",
+    ),
+    (host_text::SECRET_VALUE_REQUIRED, "secret_value_required"),
+    (host_text::MCP_PROPOSAL_NOT_FOUND, "mcp_proposal_not_found"),
+    (
+        host_text::MCP_PROPOSAL_ALREADY_ANSWERED,
+        "mcp_proposal_already_answered",
+    ),
+    (host_text::UNSUPPORTED_AUDIO_TYPE, "unsupported_audio_type"),
+    (host_text::AUDIO_TOO_LARGE, "audio_too_large"),
+    (host_text::AUDIO_TOO_LONG, "audio_too_long"),
+    (
+        host_text::TRANSCRIPTION_UNAVAILABLE,
+        "transcription_unavailable",
+    ),
     (host_text::BRO_NOT_FOUND, "bro_not_found"),
     (host_text::UNKNOWN_BRO, "unknown_bro"),
     (host_text::TASK_NOT_FOUND, "task_not_found"),
