@@ -14,6 +14,8 @@ pub mod legacy;
 /// v0.3 additions (#226 to #231): expired approvals, the message queue,
 /// hand-offs, `/compact` and `/context`, token usage and recorded steps.
 pub mod v03;
+pub mod v04;
+pub use v04::*;
 
 pub use card_codes::{ApprovalReasonCode, ProgressCode, ProgressData, ProgressParams};
 pub use codes::{
@@ -872,6 +874,10 @@ pub enum MemoryScope {
     /// v0.3: one memory for every bro, stored once. Any kind; it does not
     /// count against the profile budget.
     Shared,
+    /// v0.4.4 (P0-1): memory scoped to one conversation (`conv:<groupId>`, covers
+    /// both DMs and group rooms). Isolated from other conversations and does not
+    /// count against the user profile budget.
+    Conversation(String),
     /// A scope string this version does not know, kept as it came. Only
     /// produced by [`MemoryScope::from_wire`] and deserialisation, never by
     /// [`MemoryScope::parse`]. Show the raw value; do not write it back as a
@@ -881,6 +887,7 @@ pub enum MemoryScope {
 
 impl MemoryScope {
     pub const BOT_PREFIX: &'static str = "bot:";
+    pub const CONV_PREFIX: &'static str = "conv:";
 
     /// Trims surrounding whitespace. `bot:` needs a non-empty id without
     /// whitespace. Unknown scopes are `None`.
@@ -891,6 +898,12 @@ impl MemoryScope {
         }
         if raw == "shared" {
             return Some(MemoryScope::Shared);
+        }
+        if let Some(id) = raw.strip_prefix(Self::CONV_PREFIX) {
+            if id.is_empty() || id.chars().any(char::is_whitespace) {
+                return None;
+            }
+            return Some(MemoryScope::Conversation(id.to_string()));
         }
         let id = raw.strip_prefix(Self::BOT_PREFIX)?;
         if id.is_empty() || id.chars().any(char::is_whitespace) {
@@ -913,6 +926,10 @@ impl MemoryScope {
     pub fn for_bot(bot_id: &str) -> Self {
         MemoryScope::Bot(bot_id.to_string())
     }
+
+    pub fn for_conversation(group_id: &str) -> Self {
+        MemoryScope::Conversation(group_id.to_string())
+    }
 }
 
 impl std::fmt::Display for MemoryScope {
@@ -921,6 +938,7 @@ impl std::fmt::Display for MemoryScope {
             MemoryScope::User => f.write_str("user"),
             MemoryScope::Shared => f.write_str("shared"),
             MemoryScope::Bot(id) => write!(f, "{}{id}", Self::BOT_PREFIX),
+            MemoryScope::Conversation(id) => write!(f, "{}{id}", Self::CONV_PREFIX),
             MemoryScope::Other(raw) => f.write_str(raw),
         }
     }
@@ -1060,6 +1078,11 @@ pub struct Skill {
     /// other skill. `instruction` is what the model sees; this is for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<RecordedStep>>,
+    /// v0.4.4 (P0-2): attached executable scripts (metadata only; fetch full
+    /// content via `GET /api/skills/{id}/scripts/{name}`). Absent when empty so
+    /// existing JSON is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scripts: Option<Vec<SkillScriptMeta>>,
 }
 
 /// `GET /api/skills` or `GET /api/groups/{id}/skills`, newest `updatedAt` first.

@@ -115,6 +115,7 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Skill> {
         steps: row
             .get::<_, Option<String>>(11)?
             .and_then(|raw| serde_json::from_str(&raw).ok()),
+        scripts: None,
     })
 }
 
@@ -640,6 +641,7 @@ mod tests {
             confirm_id: None,
             source_task_id: None,
             steps: None,
+            scripts: None,
         }
     }
 
