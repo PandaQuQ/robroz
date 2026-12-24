@@ -453,6 +453,7 @@ fn start_task(
             system_extra(
                 retrieved_memories.clone(),
                 crate::skills::prompt_section(&crate::skills::kept_for(conn, &task.assignee_bot_id, &task.group_id)?),
+                crate::context::summary_prompt_section(conn, &task.group_id, &task.assignee_bot_id)?,
             )
         } else {
             None
@@ -1041,8 +1042,12 @@ fn write_prompt(control_dir: &Path, prompt: &str) -> std::io::Result<()> {
 
 /// Delete `tasks/{taskId}/intent` from the volume. Missing is fine.
 /// Join the memory and skill paragraphs, in that order. Missing ones are omitted.
-fn system_extra(memory: Option<String>, skill: Option<String>) -> Option<String> {
-    let parts: Vec<String> = [memory, skill]
+fn system_extra(
+    memory: Option<String>,
+    skill: Option<String>,
+    summary: Option<String>,
+) -> Option<String> {
+    let parts: Vec<String> = [memory, skill, summary]
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
