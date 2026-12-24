@@ -9,7 +9,9 @@
 //!   retried once, then blocks. Review never default-allows.
 //! - This module: how a task's approval card is opened ([`open_gate`]), the
 //!   review pass that settles cards waiting for review ([`run_pending`]), and
-//!   the expiry sweep ([`expire_due`]).
+//!   the approval TTL ([`approval_ttl`]).
+//! - [`expiry`]: the expiry sweep ([`expire_due`]) and the v0.3 `status`
+//!   fields of a card.
 //!
 //! A card waiting for review has `review_state = 'pending'` and is hidden from
 //! events and from the answer endpoints. Allowed: the card stays hidden
@@ -19,6 +21,7 @@
 //! `expiresAt`. Cards opened while there are no rules are blocked at once,
 //! with no review call and no `reason`.
 
+pub(crate) mod expiry;
 pub(crate) mod reviewer;
 pub(crate) mod rules;
 
@@ -26,11 +29,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use robroz_contract::ApprovalDecision;
 use robroz_contract::ApprovalReasonCode;
-use robroz_contract::{ApprovalDecision, APPROVAL_EXPIRED_REASON};
 use rusqlite::{params, Connection};
 
 use crate::approvals::{load_any, settle, Settlement};
+pub use expiry::expire_due;
 pub use reviewer::{ModelReviewer, Reviewer, Verdict};
 
 /// Env var for how long an approval card stays open, in seconds.
@@ -69,6 +73,8 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if added {
         backfill_reason_codes(conn)?;
     }
+    // #226: `expire_cause`, why an expired card expired.
+    expiry::migrate(conn)?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS approvals_open_expiry ON approvals(expires_at) WHERE decision IS NULL;
          CREATE INDEX IF NOT EXISTS approvals_review_state ON approvals(review_state) WHERE decision IS NULL;",
@@ -334,51 +340,6 @@ fn block(
         eprintln!("review: {id} blocked: {reason}");
     }
     Ok(changed > 0)
-}
-
-/// Settle every open approval card whose `expiresAt` is at or before `now`
-/// as `denied` with `reason` [`APPROVAL_EXPIRED_REASON`] and no
-/// `answeredBy`. A task it gated ends `done` with `failure` 「审批已过期」.
-/// Confirm cards (memory, skill) and takeover never expire. Returns the
-/// expired card ids.
-pub fn expire_due(
-    conn: &mut Connection,
-    control_root: &Path,
-    now: DateTime<Utc>,
-) -> rusqlite::Result<Vec<String>> {
-    let due: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT id FROM approvals
-             WHERE decision IS NULL AND subject_kind IS NULL AND expires_at IS NOT NULL AND expires_at <= ?1
-               AND (review_state IS NULL OR review_state = 'blocked')
-             ORDER BY expires_at, rowid",
-        )?;
-        let rows = stmt.query_map([rfc3339(now)], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let mut expired = Vec::new();
-    for id in due {
-        let Some(card) = load_any(conn, &id)? else {
-            continue;
-        };
-        let settled = settle(
-            conn,
-            control_root,
-            &id,
-            &card,
-            &Settlement {
-                decision: ApprovalDecision::Denied,
-                reason: Some(APPROVAL_EXPIRED_REASON),
-                reason_code: Some(ApprovalReasonCode::Expired),
-                failure: Some(crate::failure::Failure::approval_expired()),
-                ..Settlement::default()
-            },
-        )?;
-        if settled.is_ok() {
-            expired.push(id);
-        }
-    }
-    Ok(expired)
 }
 
 #[cfg(test)]

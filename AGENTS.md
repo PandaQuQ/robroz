@@ -67,6 +67,7 @@ cargo deny check licenses bans sources   # 需要先装 cargo-deny
 | [`docs/concepts.md`](docs/concepts.md) | 术语表、bro 的名字、任务状态、状态卡字段、卡片类型、未读。 |
 | [`docs/permissions.md`](docs/permissions.md) | 三级权限、阻塞行和接管标记、resume、审批卡、`waitingFor`、`failure`、模型工具调用的限制。 |
 | [`docs/memory-and-skills.md`](docs/memory-and-skills.md) | 记忆和技能的规则、拼进提示（4000 / 8000 字符）、bro 怎么提议、确认卡。 |
+| [`docs/persistence.md`](docs/persistence.md) / [`docs/zh-CN/persistence.md`](docs/zh-CN/persistence.md) | `ROBROZ_DB`、群目录、控制目录各存什么；重启、删容器、删群后哪些还在；记忆的提示上限；备份、升级和回滚。 |
 | [`docs/search-and-mcp.md`](docs/search-and-mcp.md) | 联网搜索（怎么填、优先级、`source`、`needsSetup`）和 MCP（配置、模型调用、审批卡）。 |
 | [`docs/client.md`](https://github.com/PandaQuQ/robroz-client/blob/main/docs/client.md) | 客户端仓库里的客户端界面：布局、各种卡怎么显示、处理人、记忆页、技能页、模型页（含「去设置」）、联网搜索页（含「去设置」）、MCP 页（含 stdio 命令批准）、例行任务。 |
 | [`docs/architecture.md`](docs/architecture.md) | 宿主机、pump、容器、runner、模型、例行任务、实时推送、卡片和外观层（Skin）、客户端事件来源。 |

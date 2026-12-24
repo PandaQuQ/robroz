@@ -99,6 +99,10 @@ pub const TITLE_TOO_LONG: &str = "标题太长，最多 80 个字";
 pub const INSTRUCTION_TOO_LONG: &str = "说明太长，最多 8000 个字";
 /// Memory text is over 2000 characters.
 pub const MEMORY_TOO_LONG: &str = "内容太长，最多 2000 个字";
+/// The personal profile library (`scope = user`) would go past 1000 characters.
+pub const PROFILE_MEMORY_FULL: &str = "关于我最多 1000 个字";
+/// `scope = user` ("about me") with a kind other than `profile`.
+pub const PROFILE_SCOPE_KIND: &str = "关于我只能放 profile";
 /// Approval summary is not one line of at most 200 characters.
 pub const SUMMARY_ONE_LINE: &str = "说明只能一行，最多 200 字";
 /// Allow rule is not one line of at most 200 characters.
@@ -371,6 +375,8 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("TITLE_TOO_LONG", TITLE_TOO_LONG),
     ("INSTRUCTION_TOO_LONG", INSTRUCTION_TOO_LONG),
     ("MEMORY_TOO_LONG", MEMORY_TOO_LONG),
+    ("PROFILE_MEMORY_FULL", PROFILE_MEMORY_FULL),
+    ("PROFILE_SCOPE_KIND", PROFILE_SCOPE_KIND),
     ("SUMMARY_ONE_LINE", SUMMARY_ONE_LINE),
     ("RULE_ONE_LINE", RULE_ONE_LINE),
     ("COMMAND_INVALID", COMMAND_INVALID),

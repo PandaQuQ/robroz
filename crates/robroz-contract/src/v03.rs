@@ -988,6 +988,74 @@ mod tests {
     }
 
     #[test]
+    fn old_memory_json_parses_and_stays_unchanged() {
+        let old = json!({
+            "id": "m1", "scope": "bot:ada", "kind": "habit", "text": "周报用中文",
+            "source": "bot", "status": "kept",
+            "createdAt": "2026-11-20T08:30:00.000Z", "updatedAt": "2026-11-20T08:30:00.000Z"
+        });
+        let memory: crate::Memory = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(memory.source_task_id, None);
+        assert_eq!(
+            serde_json::to_value(&memory).unwrap(),
+            old,
+            "None is not serialized"
+        );
+
+        let mut proposed = old;
+        proposed["sourceTaskId"] = json!("t1");
+        let memory: crate::Memory = serde_json::from_value(proposed.clone()).unwrap();
+        assert_eq!(memory.source_task_id.as_deref(), Some("t1"));
+        assert_eq!(serde_json::to_value(&memory).unwrap(), proposed);
+    }
+
+    #[test]
+    fn unknown_memory_scope_parses_and_round_trips() {
+        use crate::MemoryScope;
+        // A scope from a later host (or a typo) is kept as it came, never an
+        // error, and written back unchanged.
+        for raw in ["group:g1", "team", "Shared", " user ", "bot:", ""] {
+            let scope: MemoryScope = serde_json::from_value(json!(raw)).unwrap();
+            assert_eq!(scope, MemoryScope::Other(raw.to_string()), "{raw:?}");
+            assert_eq!(serde_json::to_value(&scope).unwrap(), json!(raw));
+            assert_eq!(MemoryScope::from_wire(raw).to_string(), raw);
+        }
+        for (raw, known) in [
+            ("user", MemoryScope::User),
+            ("shared", MemoryScope::Shared),
+            ("bot:ada", MemoryScope::for_bot("ada")),
+        ] {
+            let scope: MemoryScope = serde_json::from_value(json!(raw)).unwrap();
+            assert_eq!(scope, known);
+            assert_eq!(serde_json::to_value(&scope).unwrap(), json!(raw));
+        }
+
+        // A whole memory with an unknown scope parses and re-serialises
+        // unchanged; its scope reads as Other.
+        for raw in ["group:g1", "shared"] {
+            let wire = json!({
+                "id": "m1", "scope": raw, "kind": "habit", "text": "周报用中文",
+                "source": "user", "status": "kept",
+                "createdAt": "2026-12-12T08:30:00.000Z", "updatedAt": "2026-12-12T08:30:00.000Z"
+            });
+            let memory: crate::Memory = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(memory.scope_kind().to_string(), raw);
+            assert_eq!(serde_json::to_value(&memory).unwrap(), wire);
+            let list: crate::Memories =
+                serde_json::from_value(json!({ "memories": [wire.clone()] })).unwrap();
+            assert_eq!(
+                serde_json::to_value(&list).unwrap(),
+                json!({ "memories": [wire] })
+            );
+        }
+        assert_eq!(
+            MemoryScope::from_wire("group:g1"),
+            MemoryScope::Other("group:g1".into())
+        );
+        assert_eq!(MemoryScope::parse("group:g1"), None, "writes stay strict");
+    }
+
+    #[test]
     fn instruction_from_steps_is_numbered_and_bounded() {
         let text = Skill::instruction_from_steps(Some(" Run weekly "), &steps());
         assert_eq!(

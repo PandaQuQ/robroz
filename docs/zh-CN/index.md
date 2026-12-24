@@ -35,6 +35,7 @@ v0.2.0 已经能做的：
 - [日常使用](usage.md)：群和私聊、卡片、未读、例行任务，以及客户端有哪些页面
 - [权限和审批](permissions.md)：bro 能做什么、什么时候要你点头、任务为什么没做成
 - [记忆和技能](memory-and-skills.md)：bro 怎样记住你的事、学会一种做法
+- [数据持久化](persistence.md)：数据存在哪里，重启、删群后哪些还在，怎么备份
 - [搜索和 MCP](search-and-mcp.md)：联网搜索怎么开，MCP 怎么配、bro 怎么用
 - [概念](concepts.md)：术语表
 - [常见问题](faq.md)

@@ -58,6 +58,8 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
     (host_text::TITLE_TOO_LONG, "title_too_long"),
     (host_text::INSTRUCTION_TOO_LONG, "instruction_too_long"),
     (host_text::MEMORY_TOO_LONG, "memory_too_long"),
+    (host_text::PROFILE_MEMORY_FULL, "profile_memory_full"),
+    (host_text::PROFILE_SCOPE_KIND, "profile_scope_kind"),
     (host_text::SUMMARY_ONE_LINE, "summary_one_line"),
     (host_text::RULE_ONE_LINE, "rule_one_line"),
     (host_text::COMMAND_INVALID, "command_invalid"),

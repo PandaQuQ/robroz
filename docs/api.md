@@ -104,6 +104,8 @@ The fixed host texts and their codes (`robroz_contract::error_codes`). A code is
 | `title_too_long` | 「标题太长，最多 80 个字」 | `TITLE_TOO_LONG` |
 | `instruction_too_long` | 「说明太长，最多 8000 个字」 | `INSTRUCTION_TOO_LONG` |
 | `memory_too_long` | 「内容太长，最多 2000 个字」 | `MEMORY_TOO_LONG` |
+| `profile_memory_full` | 「关于我最多 1000 个字」 | `PROFILE_MEMORY_FULL` |
+| `profile_scope_kind` | 「关于我只能放 profile」 | `PROFILE_SCOPE_KIND` |
 | `summary_one_line` | 「说明只能一行，最多 200 字」 | `SUMMARY_ONE_LINE` |
 | `rule_one_line` | 「规则只能一行，最多 200 字」 | `RULE_ONE_LINE` |
 | `command_invalid` | 「启动命令无效」 | `COMMAND_INVALID` |
@@ -209,7 +211,7 @@ The fixed host texts and their codes (`robroz_contract::error_codes`). A code is
 | PUT | `/api/groups/{id}/mcp/{serverId}` | Enable in a group | `host/src/mcp.rs:enable_group_mcp` |
 | DELETE | `/api/groups/{id}/mcp/{serverId}` | Disable in a group | `host/src/mcp.rs:disable_group_mcp` |
 | POST | `/api/queue/{id}/remove` | Remove a queued message (v0.3, #227) | `host/src/queue.rs:remove_route` |
-| GET | `/api/groups/{id}/handoffs/{handoffId}/transcript` | Read a hand-off conversation (v0.3, contract only) | not implemented yet |
+| GET | `/api/groups/{id}/handoffs/{handoffId}/transcript` | Read a hand-off conversation (v0.3, #228) | `host/src/handoff.rs:transcript_route` |
 | POST | `/api/groups/{id}/bros/{botId}/compact` | Compact a bro's context (v0.3, contract only) | not implemented yet |
 | GET | `/api/groups/{id}/bros/{botId}/context` | Show what is in a bro's context (v0.3, contract only) | not implemented yet |
 | GET | `/api/usage` | Token usage report (v0.3, contract only) | not implemented yet |
@@ -614,7 +616,7 @@ curl -s "$B/api/groups/<groupId>/events?since=2026-11-21T02:35:00Z"
 | `approval` | `id` `botId` `botName` `action` `summary` `path` `decision` `createdAt` `answeredAt` `answeredBy` | `taskId` `mcpServer` `mcpTool` `reason` `expiresAt` `ownerUserId` `ownerName` `reasonCode` `status` `expiredAt` `expireCause` | An approval card. `action` is `delete` / `send` / `spend` / `call` / `rule_add` / `rule_delete` (the last two are Allow-rule confirm cards, and `summary` is the rule text). An unknown value is parsed as a generic card; the whole event does not fail. `decision` is `approved` / `denied` or `null`. A card the host issues for a task has `taskId`. A write-tool MCP card has `mcpServer` and `mcpTool`; without those keys it is some other approval card. `reason` is why it was blocked or already settled; on expiry it is the contract constant `APPROVAL_EXPIRED_REASON` (「审批已过期」, Approval expired). `expiresAt` is the expiry time (RFC 3339, same format as `createdAt`). Both are optional and omitted when absent, so older JSON is unchanged. The host fills `expiresAt` on task approval cards, MCP tool approval cards, bro-issued approval cards and Allow-rule confirm cards. A card blocked by auto-review has `reason` (one sentence from the review model). Confirm cards (`confirm`) and a takeover do not expire. `ownerUserId` / `ownerName` (v0.2) are the bro's owner, the only user who may answer the card; omitted on Allow-rule confirm cards (an admin answers those). `reasonCode` is the code form of `reason`, see [Auto-review and expiry](#auto-review-and-expiry). |
 | `approval_reminder` | `id` `approvalId` `groupId` `groupName` `botId` `botName` `ownerUserId` `ownerName` `state` `createdAt` | `answeredAt` | v0.2. Only in the owner's DM with that bro, for an approval card that sits in another group. `id` is `reminder:{approvalId}`. It has no buttons: the client opens `groupId` to answer. `state` is `waiting` / `approved` / `denied` / `expired`; it is pushed again with the same `id` when the card is answered or expires (`answeredAt` set). Counts as unread in the DM. Older clients skip it as an unknown `type`. |
 | `queue` | `id` `botId` `botName` `messageId` `state` `createdAt` `updatedAt` | `position` `taskId` `resolvedAt` | v0.3 (#227). A message sent to a busy bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
-| `handoff` | `id` `via` `toBotId` `toBotName` `taskId` `state` `entryCount` `createdAt` `updatedAt` | `fromBotId` `fromBotName` `parentTaskId` `brief` | v0.3 (#228, contract only). Work passed to another bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
+| `handoff` | `id` `via` `toBotId` `toBotName` `taskId` `state` `entryCount` `createdAt` `updatedAt` | `fromBotId` `fromBotName` `parentTaskId` `brief` | v0.3 (#228). Work passed to another bro. See [v0.3 contract](#v03-contract). Older clients skip it as an unknown `type`. |
 | `confirm` | `id` `botId` `botName` `subject` `taskId` `decision` `createdAt` `answeredAt` `answeredBy` | memory: `memoryId` `kind` `text` `scope`; skill: `slug` `title` `instruction` `scope` | A confirm card; `subject` is `memory` or `skill`. The body is how that memory or skill looks **now**. |
 
 ### Task state and labels
@@ -667,7 +669,7 @@ The only detail that can be in a human language is the person's own text (a deni
 | The model call failed | 「模型没回：<原因>」 (No reply from the model: {reason}) | Yes; the delivery has the same `failure` | `host/src/pump.rs:write_reply`, `host/src/tools.rs` |
 | A task approval card was denied | 「你拒绝了：<first ordinary line of the prompt, at most 60 characters>」 (You denied: …) | No | `host/src/approvals.rs:settle_task` |
 | An MCP tool approval card was denied | 「你拒绝了：{server}.{tool}」 (You denied: {server}.{tool}) | Yes; `summary` is 「未执行」 (Didn't run); the delivery has the same `failure` | `host/src/mcp_tools.rs:finish_denied` |
-| A task or MCP tool approval card expired | 「审批已过期」 (`APPROVAL_EXPIRED_REASON`, Approval expired) | No for a task card; yes for an MCP card, with `summary` 「未执行」 | `host/src/review/mod.rs:expire_due` |
+| A task or MCP tool approval card expired | 「审批已过期」 (`APPROVAL_EXPIRED_REASON`, Approval expired) | No for a task card; yes for an MCP card, with `summary` 「未执行」 | `host/src/review/expiry.rs:expire_due` |
 | Over the outbound limit | 「出网超额：已用 N 次，上限 M」 (assembled in `robroz-policy`; not mapped yet) | No | `crates/robroz-policy/src/lib.rs` (`OverQuota::failure`) |
 | Outbound used a method other than GET | 「出网只允许 GET：用了 <method>」 (not mapped yet) | No | same |
 | More than 8 rounds of tool calls | 「工具调用超过 8 轮」 (Stopped after 8 rounds of tool calls) | Yes; the delivery has the same `failure`, and the result file has the same sentence | `host/src/tools.rs:ROUND_LIMIT_FAILURE` |
@@ -1038,17 +1040,33 @@ curl -s -X PATCH $B/api/schedules/<scheduleId> -H 'content-type: application/jso
 
 ## Memories
 
-`Memory`: `{"id","scope","kind","text","source","status","createdAt","updatedAt","confirmId"?}`.
+`Memory`: `{"id","scope","kind","text","source","status","createdAt","updatedAt","confirmId"?,"sourceTaskId"?}`.
+
+There are three scopes of memory (PM decisions):
+
+- **Personal profile library** (`scope` `user`, "about me"): basic information about the person. Every bro reads it. Only a person writes it (`POST` / `PATCH /api/memories`). It holds only `kind` `profile`. Its kept and pending entries (not forgotten) share a budget of 1,000 characters.
+- **Shared memory** (`scope` `shared`, v0.3, **contract change, needs PM review**; additive): something the person wants every bro to remember. Stored once, never copied per bro. Any `kind`. It does not count against the profile budget; each entry has the normal 2,000-character limit. Only a person writes it: a bro's proposal naming `shared` is stored as that bro's own memory.
+- **Per-bro memory** (`scope` `bot:<botId>`): each bro's own memory. Bros do not see each other's.
 
 | Field | Values |
 | --- | --- |
-| `scope` | `user` (all bros) or `bot:<botId>` (only this bro) |
+| `scope` | `user` (the personal profile library, read by every bro), `shared` (one memory every bro remembers) or `bot:<botId>` (only this bro). Readers must not fail on any other string: keep and show it as it came (`MemoryScope::Other`, see below) |
 | `kind` | `profile` / `habit` / `project` |
 | `source` | `user` (written by a person) / `bot` (proposed by a bro) |
 | `status` | `pending` (to confirm) / `kept` (in use) / `rejected` (denied, kept as a record and not used) |
 | `confirmId` | Optional. The confirm card's id while `pending` and that card is unanswered |
+| `sourceTaskId` | Optional (**contract change, needs PM review**; additive). The task in which a bro proposed this memory. Set only on memories a bro proposed (`source` `bot`); absent on memories a person wrote and on rows from before this field, so old JSON is unchanged |
 
 Forgetting is a soft delete; forgotten items are never returned. Code: `host/src/memories.rs`.
+
+**Unknown scopes (forward compatibility).** `Memory.scope` stays a plain string on the wire. `robroz_contract::MemoryScope` now implements serde: `user`, `shared` and `bot:<botId>` map to their variants, and any other string (for example a later `group:<id>`) deserialises to `MemoryScope::Other(raw)` instead of failing, and serialises back to exactly the same string. `MemoryScope::from_wire` does the same for a plain `&str`, and `Memory::scope_kind()` reads a memory's scope this way. A client shows an `Other` scope as its raw value and does not offer it as a write target. `MemoryScope::parse` stays strict (unknown → `None`); the host uses it to validate writes, so the host still answers 400 to an unknown scope.
+
+**Migration of older databases.** On start, once, every not-yet-forgotten `scope` `user` memory whose `kind` is not `profile` is moved out of the personal profile library in place: the row keeps its id, `kind`, `text`, `source`, `status` and timestamps, and nothing is copied (`host/src/memories.rs:split_profile_library`).
+
+- `source` `bot` with a confirm card (`approvals` row with `subject_kind` `memory` and `subject_id` = the memory id; the row stays after the card is answered) whose bro still exists: it becomes that bro's own memory, `bot:<botId>`, and `sourceTaskId` is set from the card's `task_id`. A pending memory's open card keeps pointing at it, so no card is created or moved.
+- `source` `user`, or a `bot` memory with no card or whose bro no longer exists: it becomes one `shared` memory.
+
+The run is recorded in the `memory_migrations` table (`split_profile_library`), so it never repeats. It does not need a bro to exist.
 
 ### GET /api/memories
 
@@ -1073,13 +1091,15 @@ A person adds a memory; `source` is `user`, `status` is `kept` immediately. A ma
 
 | Request field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `scope` | string | yes | `user` or `bot:<botId>`; the bot must exist. |
+| `scope` | string | yes | `user` (personal profile library; `kind` must be `profile`), `shared` (every bro, any `kind`) or `bot:<botId>`; the bot must exist. |
 | `kind` | string | yes | |
 | `text` | string | yes | Trimmed, non-empty, at most 2,000 characters. |
 
 - 201 `Memory`.
 - 400 「请填写内容」 / 「内容太长，最多 2000 个字」.
 - 400 「scope 只能是 user 或 bot:<botId>」 / 「这个 bro 不存在」.
+- 400 `profile_scope_kind` 「关于我只能放 profile」: `scope` `user` with a `kind` other than `profile`.
+- 400 `profile_memory_full` 「关于我最多 1000 个字」: the new entry would take the personal profile library (`scope` `user`, kept and pending, not forgotten) past 1,000 characters. Characters are counted as Unicode scalar values of the stored `text`, the same way as `memory_too_long`. Nothing is stored and nothing is dropped silently.
 - 400 「kind 只能是 profile、habit 或 project」 / 「请求格式不正确」.
 
 ```sh
@@ -1093,6 +1113,8 @@ Only the fields that are sent are changed: `text`, `kind`, `scope` (same rules a
 
 - 200 `Memory`.
 - 400 「没有要改的内容」: none of the three was sent.
+- 400 `profile_scope_kind` 「关于我只能放 profile」: after the change, `scope` would be `user` and `kind` not `profile`.
+- 400 `profile_memory_full` 「关于我最多 1000 个字」: the change would make the personal profile library larger and take it past 1,000 characters. An edit that shrinks the library or leaves its size unchanged is allowed even if older rows already exceed the budget, so it can be trimmed back.
 - 404 「记忆不存在」: missing or already forgotten.
 - Other 400s are the same as `POST`.
 
@@ -1103,13 +1125,18 @@ Only the fields that are sent are changed: `text`, `kind`, `scope` (same rules a
 
 ### How memories are injected
 
-When a model is configured, the host adds memories whose `scope` is `user` or `bot:<assignee>`, `status=kept`, and that have not been forgotten, to the system prompt: a `You remember:` block, one line per item `[kind] text`, newest `updatedAt` first, at most 4,000 characters for the whole block; older items are dropped whole when it would overflow (`host/src/memories.rs:prompt_section`).
+When a model is configured, the host adds two memory blocks to the system prompt of the bro running the task, the personal profile library first, then the bro's own memories, separated by a blank line (`host/src/memories.rs:prompt_sections`):
+
+1. **`About the user:`** (unchanged) the personal profile library: `scope` `user`, `status=kept`, not forgotten. It has its own budget of 1,000 characters of stored `text` (Unicode scalar values, as for `memory_too_long`; the header and the `[kind]` prefixes are not counted), so a library within its budget is always injected in full and never competes with the bro's 4,000-character block. Only older databases can be over it: then the newest entries are kept and older whole entries are left out.
+2. **`You remember:`** the bro's own memories (`scope` `bot:<assignee>`), then the `shared` ones, each `status=kept` and not forgotten, newest `updatedAt` first within each part. One budget of 4,000 characters for the whole block, header included. Lines are added in that order and the block stops at the first entry that does not fit, so a later (older or `shared`) entry never takes the place of one before it, and no line is cut (`prompt_section`).
+
+Both blocks have one line per item `[kind] text`. A bro never gets another bro's memories. When `You remember:` exceeds 4,000 characters, planned retrieval (default local SQLite FTS5, optional vector/hybrid via `ROBROZ_MEMORY_RETRIEVAL`; see [memory-and-skills.md](memory-and-skills.md) and [configuration.md](configuration.md#memory-retrieval)) selects relevant entries within the 4,000-character budget without changing `/api/memories` wire types.
 
 ---
 
 ## Skills
 
-`Skill`: `{"id","scope","slug","title","instruction","source","status","createdAt","updatedAt","confirmId"?}`. `scope`, `source`, `status` and `confirmId` are the same as for memories. Code: `host/src/skills.rs`.
+`Skill`: `{"id","scope","slug","title","instruction","source","status","createdAt","updatedAt","confirmId"?}`. `scope`, `source`, `status` and `confirmId` are the same as for memories, except that skills do not take `shared` (400 「scope 只能是 user 或 bot:<botId>」 `bad_scope`, also for `?scope=shared`). Code: `host/src/skills.rs`.
 
 - `slug`: lowercase letters, digits and single hyphens, not starting or ending with a hyphen, at most 64 characters (`robroz_contract::parse_skill_slug`). This is the skill's identity and cannot be changed.
 - `title`: at most 80 characters; `instruction`: at most 8,000 characters. Both are trimmed and must be non-empty.
@@ -1186,6 +1213,7 @@ A bro cannot write a memory or skill directly; it can only propose, and a person
 
 - **How to propose:** a line in the prompt or the model reply, `robroz-memory:{"kind":"habit","text":"周报用中文","scope":"user"}`, or `robroz-skill:{"slug":"weekly-report","title":"写周报","instruction":"先列三点","scope":"user"}`. `scope` may be omitted; it defaults to `bot:<assignee>`. The runner writes them to the group folder as `tasks/{taskId}/proposals.jsonl`; these lines do not go into `result.txt`.
 - **When they are collected:** when the task is `done` with no `failure`, the host reads this file and then deletes it. Each item is stored as a memory or skill with `source=bot`, `status=pending`, and a `confirm` card is issued.
+- **Memory proposals always land in the proposing bro's own scope** `bot:<assignee>`, whatever `scope` the line names (`user` and `shared` included). A memory proposal with `scope` `user` or `shared` is not rejected; it is stored as `bot:<assignee>`, and its confirm card shows it as that bro's memory. A memory proposal that names another existing bro is stored as `bot:<assignee>` too. A bad `scope` (bad format or unknown bro) is still skipped. The stored memory's `sourceTaskId` is the task that proposed it. Skill proposals keep the old rule: the `scope` on the line is used, `user` included.
 - **What is not collected:** bad JSON, an unknown `type`, illegal fields, a bad `scope` or a missing bro; a memory with the same `scope`, `kind` and text (consecutive whitespace counts as one) that already exists and has not been forgotten (any status); a skill with the same `slug` that already exists and has not been forgotten. At most 20 items are collected per task (`PROPOSALS_PER_TASK_MAX`).
 - **Answering:** `POST /api/approvals/{confirmId}/approve` (becomes `kept`) or `/deny` (becomes `rejected`). The body, `answeredBy` and 404 「审批卡不存在」 are the same as for an approval card, and only the bro's owner may answer (403 `approval_forbidden`, `reason` `not_owner`; in v0.2 every caller is `local-admin`). An already answered confirm card still returns 409 「已经答过了」. This is the only way to change `status`.
 - Confirm cards live in the same table as approval cards, but they only appear as a `confirm` event and do not affect a status card's `waitingFor`. A new card counts as one unread.
@@ -1486,7 +1514,9 @@ Optional fields on the `approval` event:
 
 An expired card keeps what it has today: `decision: "denied"`, `reason` `APPROVAL_EXPIRED_REASON`, `reasonCode` `expired`, and a later `approve` / `deny` is 403 `approval_forbidden` with `reason` `expired`. That is why a client that does not know `status` still shows an expired card, **as “denied”**: an old client cannot tell an expired card from a denial. The release notes must say so. A new client must display the card by `status` (grey, `--muted`), never by `decision`. A card a routine or an open group conversation still waits on is not closed as `superseded`; confirm cards and takeovers still do not expire. The `approval_reminder` line already has `state: "expired"`. Clients draw `expired` grey (`--muted`), apart from running, done and stuck.
 
-`timeout`: today the card expires `ROBROZ_APPROVAL_TTL_SECS` after it was issued, default 24 hours (see [Auto-review and expiry](#auto-review-and-expiry)). v0.3 keeps that variable and that default; it is a proposed default, and the implementation PR for #226 states it again. `superseded` does not use it.
+`timeout`: today the card expires `ROBROZ_APPROVAL_TTL_SECS` after it was issued, default 24 hours (see [Auto-review and expiry](#auto-review-and-expiry)). v0.3 keeps that variable and that default. `superseded` does not use it.
+
+The host writes these fields since the #226 implementation (`host/src/review/expiry.rs`): `status` on every approval card, and `expiredAt` (the card's `answeredAt`) with `expireCause` on every expired one. The expiry sweep runs on the review tick; an answer that arrives before the sweep expires the card on the spot and gets the same 403. A task card is `superseded` when the task it gated is `done` or gone, or when a newer approval card for the same task and the same `action` was issued; a newer card for the same task with a different `action` does not supersede it, so the older card stays pending and expires by `timeout` at its `expiresAt` if nobody answers it. The task itself is not changed. A card that a blocked task still waits on is not closed as `superseded`. Open cards of a deleted group expire as `superseded`. A card with no task (a bro's own card, an Allow-rule confirm card) only expires by `timeout`. Cards that expired before this version read as `timeout`.
 
 ### Queued messages (#227)
 
@@ -1521,6 +1551,25 @@ New event `handoff`, `id` is `handoff:{taskId}` where `taskId` is the task the r
 | `brief` | string | One line on what was handed over. |
 
 `GET /api/groups/{id}/handoffs/{handoffId}/transcript` (optional `since={seq}`, returns only larger `seq`): 200 `{"handoffId","entries":[{"seq","role","botId"?,"botName"?,"body","createdAt"}]}`. `seq` is 1-based with no gaps. `role` is `instruction` / `progress` / `reply`. The transcript holds only the summary lines the host writes, plus the `brief` on the chip. It is not the model's full context. `body` is at most `HANDOFF_ENTRY_BODY_MAX` (4000) characters, with every line starting with `robroz-` stripped, as in quoted replies. 404 `group_not_found`, 404 `handoff_not_found`. Anyone who can read the group can read it.
+
+The host writes hand-offs since the #228 implementation (`host/src/handoff.rs`):
+
+- **When.** Only when a bro's delivered reply on a group turn (failure-free, not silent, below `MAX_BRO_DEPTH`) starts with a leading `@name` of another member, the reply that already moves that bro to the front of the next round (see [multi-agent.md](design/multi-agent.md#implementation-status)). The named bro's turn in that round is the hand-off: `via` is `bro`, `fromBotId` / `fromBotName` is the bro that replied, `toBotId` / `toBotName` the named bro, `parentTaskId` the task whose reply named it, and `taskId` the named bro's turn task. A reply that names nobody, a person's `@name`, a DM, the single responder's pick and Router steps open no hand-off. The host never writes `via: "router"`: the Router splits work into steps inside one bro and does not pass it to another bro.
+- **When it shows.** The card exists once the named bro's turn task exists and is visible. A turn task starts hidden and shows only when the bro speaks, so a named bro that stays silent leaves no chip, and until it speaks the transcript is 404 `handoff_not_found`. A turn that never starts (the bro left the group) leaves no chip either.
+- **Fields.** `brief` is the first line of the reply after the `@name`, without `robroz-` lines, whitespace collapsed, at most 120 characters ("…" included). `createdAt` is when the reply was delivered. `state` is the turn task's state. `updatedAt` is the later of the task's `updatedAt` and the newest transcript line. Bro names are the current names; a bro that was deleted keeps the name it had.
+- **Transcript.** Line 1 is the `instruction`: the whole reply of the sending bro. Then the named bro's own `robroz-progress:` lines as they reach its status card are `progress`, and each failure-free delivery of its task is a `reply` (a follow-up's next step adds another). The host's own progress moments, failed deliveries and silence add nothing. Every body is cut to `HANDOFF_ENTRY_BODY_MAX` with "…". A `since` that is not a whole number is 400 `bad_request`.
+- **Push.** A change to the turn task or a new line pushes the card again with the same `id` (event log triggers on `tasks` and `handoffs`). It never counts as unread. Deleting the group deletes its hand-offs.
+- **Clients.** Mobile clients before robroz-client v0.2.1 fail on a `handoff` event, so this ships only after that release.
+
+PM decisions on the #228 implementation (#245), all recorded here; the contract text above is unchanged:
+
+1. The host does not write `via: "router"`. The per-bro Router splits work into steps inside one bro and never passes it to another bro; bro-to-bro `@name` hand-off is the counterpart. A bro the single responder picked has no sending bro, so that is not a hand-off either. The `router` value stays in the `via` enum.
+2. A named bro that stays silent on its turn leaves no card, and its transcript is 404 `handoff_not_found`, because hidden turns stay invisible.
+3. `brief` is at most 120 characters ("…" included). A longer line is cut, never rejected. The cut counts Unicode scalar values (`char`), so it never splits a character.
+4. The `instruction` line is the sender's whole reply, including its leading `@name`.
+5. `progress` lines are only the receiving bro's own `robroz-progress:` lines, not the host's own progress moments. Failed deliveries and silence add no `reply` line.
+6. A `since` that is not a whole number of 0 or more is 400 `bad_request`, the existing fallback code; the contract defines no code for it.
+7. Anyone who can read the group can read the transcript. Today the route only checks that the group exists, like `/events`; the caller check comes with accounts (see [accounts-design.md](accounts-design.md), "Where the caller is not checked yet").
 
 ### /compact and /context (#229)
 

@@ -191,7 +191,9 @@ fn insert_round(
 /// round at depth + 1 for every other member. A leading `@name` of another
 /// member goes first; the rest follow in join order. The speaker gets no
 /// turn, and neither does a bro whose turn in the parent round has not
-/// started yet (that turn already quotes this reply). Returns the new round's depth, or `None` when nothing opened.
+/// started yet (that turn already quotes this reply). The named bro's turn
+/// is also a hand-off ([`crate::handoff`]). Returns the new round's depth, or
+/// `None` when nothing opened.
 pub(crate) fn open_bro_round(
     conn: &Connection,
     task_id: &str,
@@ -249,11 +251,12 @@ pub(crate) fn open_bro_round(
     if others.is_empty() {
         return Ok(None);
     }
-    let first = robroz_contract::route_mention(
+    let named = robroz_contract::route_mention(
         reply,
         others.iter().map(|(id, name)| (id.as_str(), name.as_str())),
-    )
-    .map(|(bot, _)| bot);
+    );
+    let first = named.as_ref().map(|(bot, _)| bot.clone());
+    let names = others.clone();
     if single {
         // One bro answered a message that named nobody: only a bro its reply
         // names takes the conversation on. The rest are not woken.
@@ -283,6 +286,34 @@ pub(crate) fn open_bro_round(
         single,
         delivered_at,
     )?;
+    if let Some((bot, asked)) = &named {
+        // The bro the reply names takes the work on: a hand-off (#228).
+        let turn_id: String = conn.query_row(
+            "SELECT id FROM turns WHERE message_id = ?1 AND bot_id = ?2 AND depth = ?3",
+            params![delivery, bot, depth],
+            |r| r.get(0),
+        )?;
+        let to_name = names
+            .iter()
+            .find(|(id, _)| id == bot)
+            .map(|(_, name)| name.as_str())
+            .unwrap_or(bot.as_str());
+        let brief = crate::handoff::brief(asked);
+        crate::handoff::open(
+            conn,
+            &crate::handoff::NewHandoff {
+                turn_id: &turn_id,
+                group_id: &group_id,
+                via: robroz_contract::HandoffVia::Bro,
+                from: Some((&speaker_id, &speaker_name)),
+                to: (bot, to_name),
+                parent_task_id: Some(task_id),
+                brief: brief.as_deref(),
+                instruction: reply,
+                at: delivered_at,
+            },
+        )?;
+    }
     Ok(Some(depth))
 }
 
@@ -444,6 +475,7 @@ fn start(
         "UPDATE turns SET task_id = ?2 WHERE id = ?1",
         params![turn.id, task_id],
     )?;
+    crate::handoff::attach_task(conn, &turn.id, &task_id, now)?;
     Ok(Start::Started(task_id))
 }
 

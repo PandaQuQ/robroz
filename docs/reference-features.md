@@ -557,3 +557,96 @@ robroz 的四态（queued / running / blocked / done）在 OpenBot 文档里没�
 - Comma 的原创代码是 AGPL-3.0-only。修改后通过网络提供服务，要向使用者提供对应源码。源码可以读，只用来学思路；robroz 不拷贝、不翻译它的代码。
 - OpenBot 应用源码是 MIT，但 CopilotKit Intelligence 另行授权；robroz 不使用 Intelligence，也不把它写进实现依赖。
 - OpenMausBot 主体是 Apache-2.0：若直接复用其开源代码，须保留许可证、NOTICE 和署名。`enterprise/` 使用独立的 OpenMausBot Enterprise License，生产启用要组织授权，那一部分标为**不参考 / 不使用**。即便 Apache-2.0 比 AGPL 宽松，robroz 仍然只用 Rust 自研，本清单只参考功能和设计，不把对方代码搬进仓库。
+
+---
+
+## 4. MonkeyAI（chaitin/MonkeyAI）
+
+2026-12-12 按 Panda 的要求加入参考。对照版本为当日 `main` HEAD [`384c4571d66023866f616402c8da43323732c05c`](https://github.com/chaitin/MonkeyAI/tree/384c4571d66023866f616402c8da43323732c05c)（2026-12-11）。本节只作参考，不改动上文三家的排期和勾选。
+
+### 许可与来源边界
+
+- 许可证为 **AGPL-3.0**（仓库根目录 `LICENSE` 是 GNU Affero General Public License v3.0 原文；`README.md` 和 `README.zh-CN.md` 的 License 一节同样写 AGPL-3.0）。
+- 按 `AGENTS.md` 第 9 条，AGPL 项目只看 README、公开文档、LICENSE 和公开截图，不打开源码。本节依据：仓库内的 README、`CONTEXT.md`、`guidelines.md`、`monkeyai/design/*.md` 设计文档、`monkeyai/backend/api/*.yaml` 接口说明，以及公开文档站 [work.docs.baizhi.cloud](https://work.docs.baizhi.cloud/)。没有打开任何实现源码。
+- 仓库含两个子模块：`agent/`（chaitin/OhMyAgent）和 `plugins/`（chaitin/MonkeyCodeOfficialPlugins），本节没有查看。
+- 不复制、不翻译它的代码和素材。
+- **PM 定的规矩（2026-12-12）：AGPL-3.0，只参考思路，不抄代码、不逐行翻译、不用素材。**
+
+### 它是什么
+
+团队用的 AI 办公工作台，可私有化部署。用户用自然语言提需求，AI 完成办公、编程、设计任务并交付成果。管理后台统一管理团队的模型、知识库、技能、专家、MCP 连接器和规则，以及权限、使用统计和积分计费（`README.zh-CN.md`；`CONTEXT.md`）。仓库里还带着 MonkeyCode 的服务端和客户端（`guidelines.md`）。
+
+它是「一人一个 AI 工作台 + 团队管理」的形态，不是 robroz 那种多个 bot 在群聊里协作的 IM 形态。
+
+### 记忆：没有独立的记忆功能
+
+在上述来源里没有找到产品级的「记忆」功能：
+
+- 公开文档站的 40 个页面，标题和正文都没有「记忆」或 memory。
+- 仓库的 Markdown 文档里，「记忆」只出现在界面状态记忆、审批记忆，以及仓库自己给开发 agent 用的 `.monkeycode/MEMORY.md`（「用户指令记忆」，记录开发这个仓库时的用户指令和项目知识）。这是开发流程文件，不是产品功能。
+- `monkeyai/backend/api/*.yaml` 里的 memory 都指内存（`memory_bytes` 等），没有记忆相关接口。
+
+和「记住长期要求」最接近的是**规则**和**知识库**。
+
+### 可借鉴点
+
+| 点 | MonkeyAI 的做法 | 来源 | 对 robroz 的参考 |
+| --- | --- | --- | --- |
+| 规则：长期要求 | 规则是「约束 Agent 行为或输出的文本指令」，例如回答语言、写作风格、输出格式；启用后 AI 在任务中参考。分「团队」「我的」「他人分享」三类。 | [文档站「规则配置与使用」](https://work.docs.baizhi.cloud/node/01a15cb5-b752-7e86-a479-e6252f4a3be4)；`CONTEXT.md`「规则」 | 用户写的长期偏好可以当作一类带归属和授权的资源，而不是散落在各个 bot 里。 |
+| 规则：共享一份，按授权可见 | 管理员创建的系统规则归系统所有，可授权给全员、指定分组或用户；个人规则由用户自己持有，可分享。系统规则可以设为「强制规则」，强制应用且成员不能关闭。 | `CONTEXT.md`「系统资源」「个人资源」「资源访问授权」「规则强制对象」；文档站「规则配置与使用」第四节 | 共享内容存一份，用授权决定谁能用，不给每个使用者复制一份。 |
+| 知识库：按需检索，不自动注入 | 知识库存文档，学习后可检索。文档写明：「客户端显式调用知识库接口，知识库模块不自动向模型上下文注入内容。」对话里启用「知识库」连接器后，助理才能检索；可单独选一个或多个库，常用库可设「新对话默认启用」。 | `monkeyai/design/knowledge-base-technical-design.md` 第 1 节；[文档站「知识库创建与使用」](https://work.docs.baizhi.cloud/node/01a1f6ec-ffc8-7c1b-a91e-48f59f53341c) 第 3 节 | 长期资料可以留在库里，由 agent 需要时检索，而不是每次都拼进提示。 |
+| 知识库：检索方式 | PostgreSQL 存文档、分片和异步学习任务。全文检索为基础能力，没有向量模型也能用；有向量模型时做混合检索，两路用 weighted RRF 融合；向量失败时降级为全文并标 `degraded=true`。检索前按权限过滤可见的库。 | `monkeyai/design/knowledge-base-technical-design.md` 第 1、7 节；`monkeyai/backend/README.md` | 检索聊天记录时可以先做全文检索，向量检索作为可选项，失败时退回全文。 |
+| 知识库：归属与分享 | 分系统知识库和个人知识库；个人库可分享给指定用户、分组或全员，权限为只读或读写。 | 文档站「知识库创建与使用」开头和第 4 节；`monkeyai/design/knowledge-base-permissions-design.md` | 同「共享一份 + 授权」。 |
+| 专家：通过预设间接使用共享资源 | 专家是由角色提示词、规则、技能和连接组合的 Agent 预设。用户能用某个专家时，可以在该专家的对话里用它绑定的知识库和规则，即使本人没有这些资源的独立授权；离开这个专家后不因此获得权限。 | `CONTEXT.md`「专家」；`monkeyai/design/expert-scoped-access.md` | 共享资源可以按「谁在用、在什么上下文里用」授权，不必复制给每个使用者。 |
+| 资源快照 | 新任务固定创建时的资源快照；运行期间后台修改、撤权不热更新。恢复历史会话时重新同步最新配置。 | `monkeyai/design/ai-resource-design.md` | 一次任务里用到的记忆或规则可以固定下来，避免中途变化。 |
+
+### 聊天记录检索
+
+- **没有找到 agent 检索过往聊天记录的功能。** 上述来源里没有面向 agent 的会话正文搜索接口；检索接口只有知识库的 `/api/v1/kb/search` 和 `/api/admin/v1/kb/search`。
+- 客户端能在当前对话里搜索，折叠的执行步骤也能搜到（文档站「版本更新日志」）。侧栏有搜索。这些是给人用的查找，没有写明 agent 能调用。
+- 服务端会保存一部分聊天内容，但用途是统计：客户端上报已完成的轮次时，可带上用户输入正文（客户端最多保留 2000 个 Unicode 码点）和会话标题（`monkeyai/backend/api/agent.yaml` `POST /api/v1/sessions/{id}/turns`）。管理端统计接口能读到这些轮次正文（`monkeyai/backend/api/admin.yaml` `GET /api/admin/v1/statistics/session-reporting/sessions/{id}`）。一期设计写明不做会话正文、标题的全文搜索（`monkeyai/design/session-reporting-backend-phase1.md` 第 1 节）。用户侧的跨设备会话列表「不含正文」（`agent.yaml` `GET /api/v1/sessions`）。
+- 长对话靠上下文压缩控制长度：历史超过阈值时触发压缩，保留关键决策和文件清单（`docs/superpowers/specs/2026-07-12-local-agent-design.md`「上下文策略」）。这是压缩，不是检索。
+
+### 和 robroz #247 的对照（只对照，不做决定）
+
+robroz 在 [#247](https://github.com/PandaQuQ/robroz/issues/247) 里考虑两种做法：
+
+1. 用户写的记忆只保留一份共享，再从聊天记录里检索；
+2. 每个 bro 各存一份，bot 提议的记忆只给提议它的 bro，存成 `bot:<id>`。
+
+MonkeyAI 没有可对照的记忆功能，也没有 agent 检索聊天记录的功能。能对照的只有共享资源的组织方式：规则、知识库这类共享内容只存一份，靠授权（全员、分组、用户，或通过专家间接使用）决定谁能用，没有按使用者复制；知识库由 agent 按需检索，不自动注入提示。这和做法 1 的「共享一份」思路相近。做法 2 在 MonkeyAI 里没有对应做法。聊天记录检索这一块，MonkeyAI 给不出参考。
+
+### 界面（UI）
+
+2026-12-12 UI 评审只用公开材料重做：README、文档站和文档站里的公开截图。本节不引用源码路径。只参考思路：不抄代码、素材和样式，不逐行翻译。
+
+MonkeyAI 没有群聊、没有多个 agent 协作，也没有记忆页面。
+
+下面各项都是 v0.4 候选（PM 于 2026-12-12 决定），v0.3 不加。
+
+**公开材料能部分支撑的**
+
+| 做法 | 公开材料里能看到什么 | 来源 | robroz 自己的设计 |
+| --- | --- | --- | --- |
+| 审批卡 | 更新日志 v20261027 写：「审批卡片分开展示操作说明与详情，权限模式可直接点击切换」。 | [文档站「版本更新日志」](https://work.docs.baizhi.cloud/node/01a1443f-50c0-7147-9b6e-a90e7ebea26d) | 按钮文字「允许这次」「拒绝」在公开材料里找不到，是 robroz 自己的设计。 |
+| 任务计划 | 旧版任务页的公开截图里，右侧有「工作计划」侧面板，列出 3 个步骤并打勾。 | 公开文档截图（旧版任务页） | robroz 做成会话内可折叠的横条，是自己的设计。 |
+| 设置弹窗 | 公开截图里，设置弹窗左侧导航分成「常规」和「助手配置」两组，说明文字放在右侧内容区。 | 公开文档截图（设置弹窗） | 左侧每一项带一行说明，是 robroz 自己的设计。 |
+
+**公开材料里找不到依据，不能写成借鉴自 MonkeyAI**
+
+- 侧栏按状态显示，以及「N 项待确认」。
+- 「回到最新」变成待确认提示。
+
+**另外可参考的做法**
+
+| 做法 | 公开材料里能看到什么 | 来源 |
+| --- | --- | --- |
+| 交付成果卡 | 回复末尾列出交付的文件：文件图标、文件名、类型（如「演示文稿 · 8 页」「电子表格」），下面一行「已完成 · 用时 32 秒」。 | 公开文档截图（会话页） |
+| 默认折叠的「执行过程」 | 「回复完成后自动收起「执行过程」，可按需展开查看」；展开时才加载工具详情。 | [文档站「版本更新日志」](https://work.docs.baizhi.cloud/node/01a1443f-50c0-7147-9b6e-a90e7ebea26d)（v20261112、v20261127） |
+| 侧边刻度式对话大纲 | 「对话大纲改为侧边刻度，悬停展开完整列表，点击即可跳转到对应消息」。 | 同上（v20261027） |
+| 选项下带一行说明 | 专家菜单里，每个专家名称下面有一行简介。 | 公开文档截图（专家菜单） |
+
+**要避开**
+
+- MonkeyAI 是 AGPL-3.0：源码、素材、逐行翻译都不能用。
+- 旧版的深色和终端风格不照搬。
