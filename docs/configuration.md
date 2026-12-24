@@ -15,6 +15,7 @@ Placeholders such as `<your-key>`, `<your-token>` and `<host-address>` in the ex
 | `ROBROZ_ADDR` | `host/src/main.rs:main` | `127.0.0.1:8790` | HTTP listen address, `IP:port`. A non-loopback address requires a token, or the host refuses to start (exit code 2). A bad format panics at startup. | `0.0.0.0:8790` |
 | `ROBROZ_TOKEN` | `host/src/auth.rs:token_from_env` | unset, no auth | API token. When set, every `/api` request must send `Authorization: Bearer <token>`, including local ones, or the host returns 401. Leading and trailing whitespace is stripped; the token must be at least 16 characters and must not contain whitespace in the middle. | `<your-token>` |
 | `ROBROZ_TOKEN_FILE` | `host/src/auth.rs:token_from_env` | unset | Read the token from this file, with the same rules; a trailing newline is stripped. Cannot be set together with `ROBROZ_TOKEN`; if both are set, the host refuses to start. Prefer the file. | `/etc/robroz/token` |
+| `ROBROZ_TRUSTED_PROXIES` | `host/src/auth.rs:TrustedProxies::from_env` | unset (ignore `X-Forwarded-For`) | Comma-separated IPv4/IPv6 addresses or CIDRs of reverse proxies allowed to supply `X-Forwarded-For` for failed-token rate limiting (20 failures per 60s per IPv4 address or IPv6 `/64`). When unset or when the TCP peer does not match, `X-Forwarded-For` is ignored. | `127.0.0.1,10.0.0.0/24` |
 
 The token never appears in logs or error text. A whitespace-only value counts as unset. Comparison is constant-time (a length mismatch fails immediately, `host/src/auth.rs:ApiToken::matches`).
 

@@ -99,6 +99,7 @@ async fn main() {
     // Errors here never contain the token itself.
     let token = auth::token_from_env().unwrap_or_else(|err| fail(&err));
     auth::check_listener(addr, token.as_ref()).unwrap_or_else(|err| fail(&err));
+    let trusted_proxies = auth::TrustedProxies::from_env().unwrap_or_else(|err| fail(&err));
     let db_path = std::env::var("ROBROZ_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("./robroz.db"));
@@ -133,6 +134,7 @@ async fn main() {
         })
         .with_control_root(control)
         .with_token(token.clone())
+        .with_trusted_proxies(trusted_proxies)
         .with_single_responder(robroz_host::responder::enabled_from_env())
         .with_offloaded_steps(robroz_host::watchdog::WatchdogConfig::from_env())
         .with_stream_config(robroz_host::stream::StreamConfig::from_env());
@@ -196,7 +198,7 @@ async fn main() {
     };
     eprintln!("robroz-host listening on {addr}（{guard}）");
     tokio::select! {
-        served = async { axum::serve(listener, app).await } => {
+        served = async { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await } => {
             served.unwrap_or_else(|err| panic!("服务器退出: {err}"));
         }
         () = shutdown_signal() => {
