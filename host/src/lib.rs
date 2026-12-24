@@ -27,6 +27,7 @@ pub mod event_log;
 mod extract;
 mod failure;
 pub(crate) mod follow_ups;
+pub mod group_projection;
 mod groups;
 mod handoff;
 mod mcp;
@@ -495,6 +496,11 @@ fn router_from(state: AppState) -> Router {
             "/api/sessions/{id}/protocol",
             get(protocol_session::get_protocol_session),
         )
+        .route("/api/groups/{id}/leader", patch(groups::set_group_leader))
+        .route(
+            "/api/groups/{id}/protocol-status",
+            get(groups::get_group_protocol_status),
+        )
         .route(
             "/api/tasks/{id}/skill",
             post(recorded_steps::save_task_skill),
@@ -722,6 +728,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(router::SCHEMA)?;
     conn.execute_batch(timeouts::SCHEMA)?;
     conn.execute_batch(protocol_session::SCHEMA)?;
+    conn.execute_batch(group_projection::SCHEMA)?;
     conn.execute_batch(context::SCHEMA)?;
     conn.execute_batch(usage::SCHEMA)?;
     groups::migrate(conn)?;
