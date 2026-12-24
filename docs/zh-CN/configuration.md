@@ -100,6 +100,8 @@ robroz 能接任意一套 OpenAI 兼容的 `/chat/completions` 服务。需要�
 | `ROBROZ_STEP_TIMEOUT_SECS` | `600` | 一步跑这么多秒还没完就取消，任务以「没写出结果」结束 |
 | `ROBROZ_APPROVAL_TTL_SECS` | `86400`（24 小时） | 审批卡多久没人答就过期 |
 | `ROBROZ_MCP_IDLE_SECS` | `600` | stdio MCP 服务器的进程闲置多久后停掉，`0` 表示每次都重新启动 |
+| `ROBROZ_TRUSTED_PROXIES` | 不设 | 反向代理的 IP / CIDR（逗号分隔），用于令牌失败限流时信任 `X-Forwarded-For`；不设时忽略该请求头 |
+| `ROBROZ_MEMORY_RETRIEVAL` | `fts5` | 记忆超 4000 字时的检索模式：`fts5`（本地免费默认）、`vector` 或 `hybrid`（需配 `ROBROZ_MEMORY_EMBED_*`） |
 
 ## 客户端
 
