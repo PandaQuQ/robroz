@@ -1,6 +1,6 @@
-# Session Protocols (`crates/robroz-session`)
+# Session Protocols (`robroz-session` Private Component)
 
-Status: **Proposed** (v0.4). Baseline `main` at `af5d66f`. If a description of
+Status: **Proposed** (v0.4). Baseline `main` at `9fe9ad4` (`contract-v0.4.3`). If a description of
 current code disagrees with the tree or with [api.md](../api.md),
 [persistence.md](../persistence.md), or [multi-agent.md](multi-agent.md), the
 code wins.
@@ -20,9 +20,18 @@ human-in-the-loop interrupts** (as popularized by LangGraph).
 2. **Additive contract only.** Existing v0.2/v0.3 wire types, routes, and
    events are unchanged. `GET /api/sessions/{id}/protocol` is read-only and
    additive.
-3. **Pure Rust protocol crate.** `crates/robroz-session` has no async runtime,
-   database, or network dependencies (only `serde` for serialization/snapshots)
-   so it can be tested deterministically and reused by host, CLI, or tools.
+3. **Standalone private pure-Rust component.** `robroz-session` lives in a
+   dedicated private repository (`PandaQuQ/robroz-session`) with zero async
+   runtime, database, or network dependencies (only `serde` for serialization
+   and snapshots). Public `PandaQuQ/robroz` consumes it behind an optional
+   Cargo feature (`protocol-session`, off by default) so public builds always
+   succeed without private credentials, while authenticated CI and deployments
+   enable the full protocol engine.
+6. **Protocol-guided token & latency reduction.** EFSM state transitions drive
+   tool schema masking, projection-scoped context slicing, zero-LLM
+   `ControlOnly` synchronization, event-driven agent-to-agent `TransitionHook`
+   dispatch, and zero-LLM watchdog timers (eliminating polling routines and
+   manual stall nudging).
 4. **Compile-time affine safety inside Rust, runtime EFSM monitoring at the
    boundary.** Rust's move semantics enforce single-use state transitions at
    compile time for host-internal endpoints (`approvals.rs`, `handoff.rs`),
@@ -36,7 +45,7 @@ human-in-the-loop interrupts** (as popularized by LangGraph).
 
 ---
 
-## 1. `crates/robroz-session` Core Data Model
+## 1. `robroz-session` Core Data Model
 
 ### 1.1 Roles, Labels, and Payload Sorts
 
@@ -287,11 +296,33 @@ pub enum EfsmStateKind {
     Terminal,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionMode {
+    /// Wakes the sending/receiving agent's LLM turn.
+    AgentTurn,
+    /// Pure host-side synchronization (e.g., `[mrg-bra]` labels such as
+    /// `skip_handoff`, `accepted`, `revision_pending`): advances the EFSM
+    /// deterministically with 0 LLM tokens and never wakes the target agent.
+    ControlOnly,
+    /// Driven by a host-side non-LLM event source (CI check, webhook, timer).
+    ExternalEvent,
+    /// Driven by a human participant (`User` / `Admin`) via structured card.
+    HumanInput,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EfsmTransition {
     pub label: Label,
     pub payload: PayloadSort,
+    pub mode: TransitionMode,
     pub target: StateId,
+}
+
+impl Efsm {
+    /// Returns the exact set of labels legal from `state`, used by `host` for
+    /// state-scoped tool masking and compact prompt suffixes.
+    pub fn allowed_labels(&self, state: StateId) -> Vec<&Label> { /* ... */ }
 }
 ```
 
@@ -326,12 +357,72 @@ pub struct StepOutcome {
     pub step_count: u32,
     pub current: BTreeMap<Role, StateId>,
     pub awaiting_human: Option<HumanInterrupt>,
+    pub effects: Vec<MonitorEffect>,
     pub completed: bool,
 }
 
 pub struct HumanInterrupt {
     pub role: Role,
     pub expected_labels: Vec<Label>,
+}
+
+/// Deterministic idempotency key `(session_id, step_seq, label)` so host
+/// deduplicates webhook retries or restarts before waking any agent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct EffectId {
+    pub session_id: String,
+    pub step_seq: u32,
+    pub label: Label,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventSource {
+    Timer,
+    Webhook,
+    GitHubCheck,
+    RoutineTrigger,
+}
+
+/// Pure effect descriptions emitted by `SessionMonitor` and executed by `host`
+/// (keeping `robroz-session` 100% IO-free).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MonitorEffect {
+    /// Agent-to-agent `TransitionHook`: immediately wakes the next ready
+    /// non-human role without a Supervisor LLM or manual nudging. Never
+    /// emitted for `TransitionMode::ControlOnly` transitions.
+    DispatchAgent {
+        effect_id: EffectId,
+        role: Role,
+        expected_labels: Vec<Label>,
+        payload_sort: PayloadSort,
+    },
+    /// Routine / external-event hook: host listens in pure Rust (0 LLM tokens)
+    /// and feeds the matched event back into `SessionMonitor::on_event()`.
+    AwaitEvent {
+        effect_id: EffectId,
+        source: EventSource,
+        match_key: String,
+        expected_labels: Vec<Label>,
+    },
+    /// Zero-LLM watchdog SLA: host indexes `next_deadline_at` in SQLite and
+    /// calls `SessionMonitor::on_timeout()` when idle exceeds
+    /// `idle_timeout_secs`. Retries/nudges up to `max_nudges` (default `1`,
+    /// bounded by `max_steps`), then escalates to `escalate_to`.
+    ScheduleDeadline {
+        effect_id: EffectId,
+        role: Role,
+        idle_timeout_secs: u64,
+        max_nudges: u8,
+        escalate_to: Role,
+    },
+    /// Pauses the session on a structured human card (`TaskState::Blocked`).
+    AwaitHuman {
+        effect_id: EffectId,
+        role: Role,
+        expected_labels: Vec<Label>,
+    },
 }
 ```
 
@@ -350,16 +441,48 @@ pub struct HumanInterrupt {
    peer is ready to `Recv`, and at least one human role `User`/`Admin` has an
    enabled `Send` transition).
 
+`SessionMonitor::on_event(&mut self, source: EventSource, match_key: &str, label: &Label, payload: PayloadSort) -> Result<StepOutcome, SessionError>`
+advances an `ExternalEvent` transition when a host webhook, CI status check, or
+routine trigger fires (replacing periodic LLM polling routines).
+
+`SessionMonitor::on_timeout(&mut self, role: &Role) -> Result<StepOutcome, SessionError>`
+handles an expired `ScheduleDeadline`: if `nudge_count < max_nudges` (default
+`1`) and `step_count < max_steps`, it increments `nudge_count` and emits a
+deterministic `DispatchAgent` nudge; otherwise it emits `AwaitHuman` targeting
+`escalate_to` (`User` or `Admin`) so stalled sessions self-heal or surface
+without manual monitoring and without unbounded retry loops.
+
 `SessionMonitor::snapshot(&self) -> MonitorSnapshot` and
 `SessionMonitor::restore(protocol, snapshot)` enable crash-safe persistence
 across host restarts.
+
+### 4.3 Protocol-Guided Token & Latency Reduction
+
+1. **State-Scoped Tool Masking & Prompt Cache Preservation:** Before each LLM
+   call, `host` queries `Efsm::allowed_labels(current_state)` and exposes only
+   the tool schemas / structured output labels legal in that state. Static
+   system instructions remain at the prompt prefix (preserving KV/prompt
+   cache), with only a ~20–30 token allowed-actions suffix appended at the tail.
+2. **Zero-Token Deterministic Routing & `ControlOnly` Sync:** Host-side routing
+   edges (`dispatch`, `handoff -> dispatch_handoff`) and `[mrg-bra]`
+   synchronization labels (`skip_handoff`, `accepted`, `revision_pending`,
+   marked `TransitionMode::ControlOnly`) advance the EFSM directly in Rust with
+   0 LLM tokens and never wake the target agent.
+3. **Projection-Scoped Context Slicing (\(O(N^2) 	o O(N)\)):** Downstream
+   roles (`bro_b`, `reviewer`) receive only the typed `PayloadSort` projected
+   to them (`HandoffBrief` with bounded fields, `ReviewVerdict` with diff
+   pointers) instead of inheriting the upstream role's full tool-call
+   transcript.
+4. **Structured UI Cards & Fail-Fast Guards:** Human choices map directly from
+   `expected_labels` to structured Approval/Choice cards; illegal transitions
+   and `max_steps` violations are rejected in Rust before invoking any LLM.
 
 ---
 
 ## 5. Rust Affine Typestate Endpoint API
 
 In Java Scribble toolchains, endpoint linearity must be checked at runtime via
-`LinearityException`. In Rust, `crates/robroz-session::typestate` encodes the
+`LinearityException`. In Rust, `robroz_session::typestate` encodes the
 two highest-risk host state machines as zero-cost affine typestates consuming
 `self` by value (marked `#[must_use]`):
 
@@ -419,7 +542,7 @@ minting the sole `Active` handle for `BroB`.
 
 ### 6.1 Built-in Global Protocols
 
-`crates/robroz-session::protocols` ships three validated, pre-projected global
+`robroz_session::protocols` ships three validated, pre-projected global
 protocols (version `1`):
 
 1. **`task_with_approval`** (roles: `user`, `host`, `bro`):
@@ -474,6 +597,9 @@ CREATE TABLE IF NOT EXISTS protocol_sessions (
     status              TEXT NOT NULL CHECK (status IN ('active', 'interrupted', 'completed', 'violated')),
     interrupt_kind      TEXT CHECK (interrupt_kind IN ('approval', 'choice', 'confirm') OR interrupt_kind IS NULL),
     interrupt_ref_id    TEXT,
+    awaiting_event_key  TEXT,
+    next_deadline_at    TEXT,
+    nudge_count         INTEGER NOT NULL DEFAULT 0,
     last_error          TEXT,
     created_at          TEXT NOT NULL,
     updated_at          TEXT NOT NULL
@@ -481,6 +607,14 @@ CREATE TABLE IF NOT EXISTS protocol_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_protocol_sessions_user_group
     ON protocol_sessions (user_id, group_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_protocol_sessions_deadline
+    ON protocol_sessions (status, next_deadline_at)
+    WHERE status = 'active' AND next_deadline_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_protocol_sessions_event
+    ON protocol_sessions (awaiting_event_key)
+    WHERE awaiting_event_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS protocol_checkpoints (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -593,15 +727,41 @@ without duplicating protocol logic.
 
 ---
 
-## 8. Delivery Split and Acceptance Criteria
+## 8. Private Component Packaging and Delivery Split
 
-### PR-A: `crates/robroz-session` (Pure Rust)
-- Add `crates/robroz-session` to workspace `Cargo.toml`.
+### 8.1 Standalone Private Repository (`PandaQuQ/robroz-session`)
+
+`robroz-session` is hosted in its own **private** repository
+(`PandaQuQ/robroz-session`) and consumed by public `PandaQuQ/robroz` as an
+**optional Cargo dependency** gated behind feature `protocol-session` (disabled
+by default):
+
+```toml
+# host/Cargo.toml (conceptual; pinned by git tag or commit rev)
+[features]
+default = []
+protocol-session = ["dep:robroz-session"]
+
+[dependencies]
+robroz-session = { git = "https://github.com/PandaQuQ/robroz-session.git", tag = "v0.1.0", optional = true }
+```
+
+- **Public builds stay green:** `cargo build` / `cargo test` in public `robroz`
+  without `--features protocol-session` compiles cleanly with zero private
+  credentials (using a thin no-op adapter behind `#[cfg(not(feature = "protocol-session"))]`).
+- **Authenticated self-fetch:** `robroz` CI and production builds pass a
+  read-only Fine-grained PAT or Deploy Key via CI secret / Docker BuildKit
+  `--mount=type=secret` (never copied into image layers or committed files) and
+  build with `--features protocol-session`.
+
+### 8.2 PR-A: `PandaQuQ/robroz-session` (Private Pure-Rust Crate)
 - Implement `GlobalType`, `LocalType`, `validate`, `project` + `merge_local`
-  (`[mrg-id]`, `[mrg-bra]`, `[mrg-rec]`), `Efsm::from_local`, `SessionMonitor`
-  (with snapshot/restore and `awaiting_human`), `typestate::{ApprovalChannel,
-  HandoffChannel}`, and built-in `protocols::{task_with_approval,
-  delegated_handoff, review_loop}`.
+  (`[mrg-id]`, `[mrg-bra]`, `[mrg-rec]`), `Efsm::from_local` + `allowed_labels`,
+  `TransitionMode` (`AgentTurn` / `ControlOnly` / `ExternalEvent` / `HumanInput`),
+  `SessionMonitor` (`step`, `on_event`, `on_timeout`, `Vec<MonitorEffect>` with
+  `EffectId`, `snapshot`/`restore`, `awaiting_human`),
+  `typestate::{ApprovalChannel, HandoffChannel}`, and built-in
+  `protocols::{task_with_approval, delegated_handoff, review_loop}`.
 - **Required tests:**
   - Well-formedness rejects self-send, empty choice, duplicate label, unbound
     `Var`, and unguarded `Rec`.
@@ -609,21 +769,31 @@ without duplicating protocol logic.
     external-choice merge; rejects unprojectable third-role divergence with
     `MergeConflict`.
   - `SessionMonitor` accepts valid traces, rejects out-of-order / wrong-role /
-    wrong-payload / post-terminal transitions, enforces `max_steps`, detects
-    `awaiting_human`, and round-trips `snapshot`/`restore`.
+    wrong-payload / post-terminal transitions, enforces `max_steps`, emits zero
+    `DispatchAgent` effects for `ControlOnly` labels, emits `DispatchAgent`
+    (`TransitionHook`) for ready non-human roles, handles `on_event` and
+    `on_timeout` (`max_nudges` escalation), and round-trips `snapshot`/`restore`.
   - Typestate compile-fail doc-tests (`compile_fail`) proving a resolved
     `ApprovalChannel` or transferred `HandoffChannel` cannot be reused.
 
-### PR-B: `host` Integration
-- Add `protocol_sessions` and `protocol_checkpoints` SQLite tables (idempotent
+### 8.3 PR-B: `robroz` Host Integration (`--features protocol-session`)
+- Add `protocol_sessions` (including `awaiting_event_key`, `next_deadline_at`,
+  `nudge_count`) and `protocol_checkpoints` SQLite tables (idempotent
   migration, zero impact on existing rows).
-- Wire `approvals.rs`, `handoff.rs`, and `pump.rs` to `SessionMonitor` and
-  typestate channels.
+- Wire `approvals.rs`, `handoff.rs`, and `pump.rs` behind
+  `#[cfg(feature = "protocol-session")]` to execute `Vec<MonitorEffect>` with
+  `EffectId` deduplication, state-scoped tool masking, and a pure-Rust SQL
+  watchdog loop scanning `next_deadline_at` (0 LLM tokens).
 - Expose `GET /api/sessions/{id}/protocol` with per-user isolation.
 - **Required tests:**
+  - Public default build (`cargo test` without `protocol-session`) passes with
+    no private git access.
   - End-to-end `task_with_approval` interrupt -> simulated restart (reload from
     SQLite) -> resume -> `completed`.
-  - End-to-end `delegated_handoff` trace and `max_steps` loop guard.
+  - End-to-end `delegated_handoff` `TransitionHook` auto-dispatch, `skip_handoff`
+    `ControlOnly` zero-wakeup verification, and `max_steps` loop guard.
+  - Watchdog timeout test: `on_timeout` emits 1 nudge then escalates to
+    `AwaitHuman`; duplicate `EffectId` is ignored.
   - Per-user isolation test: another user receives `404 session_not_found`.
 
 ---
