@@ -36,6 +36,7 @@ mod memory_retrieval;
 mod model_settings;
 mod progress;
 mod proposals;
+pub mod protocol_session;
 mod pump;
 pub mod recorded_steps;
 pub mod responder;
@@ -491,6 +492,10 @@ fn router_from(state: AppState) -> Router {
         .route("/api/tasks/{id}/resume", post(resume_task))
         .route("/api/tasks/{id}/steps", get(recorded_steps::get_task_steps))
         .route(
+            "/api/sessions/{id}/protocol",
+            get(protocol_session::get_protocol_session),
+        )
+        .route(
             "/api/tasks/{id}/skill",
             post(recorded_steps::save_task_skill),
         )
@@ -716,6 +721,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(handoff::SCHEMA)?;
     conn.execute_batch(router::SCHEMA)?;
     conn.execute_batch(timeouts::SCHEMA)?;
+    conn.execute_batch(protocol_session::SCHEMA)?;
     conn.execute_batch(context::SCHEMA)?;
     conn.execute_batch(usage::SCHEMA)?;
     groups::migrate(conn)?;
