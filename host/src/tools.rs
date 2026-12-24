@@ -61,6 +61,23 @@ pub trait Tool: Send + Sync {
     fn mcp_approval(&self) -> Option<McpApproval> {
         None
     }
+    /// Step metadata recorded when this tool actually runs (#231).
+    fn recorded_step(&self, args: &Value) -> Option<crate::recorded_steps::StepDraft> {
+        let tool = self
+            .mcp_approval()
+            .map(|m| format!("{}/{}", m.server_name, m.tool_name));
+        let title = if tool.is_some() {
+            format!("调用 {}", self.display_name())
+        } else {
+            self.display_name().to_string()
+        };
+        Some(crate::recorded_steps::StepDraft {
+            kind: robroz_contract::v03::RecordedStepKind::Tool,
+            title,
+            detail: crate::recorded_steps::sanitize_args(args),
+            tool,
+        })
+    }
 }
 
 /// Per-task state for tool calls: outbound quota and setup hints.
@@ -75,6 +92,8 @@ pub struct ToolCtx {
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Model calls allowed in one step (`ROBROZ_MAX_TOOL_ROUNDS`).
     pub max_rounds: usize,
+    /// Steps actually executed during this tool loop (#231).
+    pub recorded_steps: Vec<crate::recorded_steps::NewStep>,
 }
 
 impl ToolCtx {
@@ -86,6 +105,7 @@ impl ToolCtx {
             over_quota: None,
             cancel: None,
             max_rounds: max_tool_rounds_from_env(),
+            recorded_steps: Vec::new(),
         }
     }
 
@@ -206,7 +226,18 @@ impl ToolRegistry {
                 mcp: tool.mcp_approval(),
             };
         }
-        let text = match tool.call(&args, ctx) {
+        let call_result = tool.call(&args, ctx);
+        if let Some(draft) = tool.recorded_step(&args) {
+            ctx.recorded_steps.push(crate::recorded_steps::NewStep {
+                kind: draft.kind,
+                title: draft.title,
+                detail: draft.detail,
+                tool: draft.tool,
+                ok: call_result.is_ok(),
+                at: crate::now_rfc3339(),
+            });
+        }
+        let text = match call_result {
             Ok(text) => clip_result(text),
             Err(err) => format!(
                 "{}{err}",
