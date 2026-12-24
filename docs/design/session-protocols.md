@@ -1,4 +1,4 @@
-# Session Protocols (`robroz-session` Private Component)
+# Session Protocols (`protoworkol` Private Component)
 
 Status: **Proposed** (v0.4). Baseline `main` at `9fe9ad4` (`contract-v0.4.3`). If a description of
 current code disagrees with the tree or with [api.md](../api.md),
@@ -20,8 +20,8 @@ human-in-the-loop interrupts** (as popularized by LangGraph).
 2. **Additive contract only.** Existing v0.2/v0.3 wire types, routes, and
    events are unchanged. `GET /api/sessions/{id}/protocol` is read-only and
    additive.
-3. **Standalone private pure-Rust component.** `robroz-session` lives in a
-   dedicated private repository (`PandaQuQ/robroz-session`) with zero async
+3. **Standalone private pure-Rust component.** `protoworkol` lives in a
+   dedicated private repository (`PandaQuQ/protoworkol`) with zero async
    runtime, database, or network dependencies (only `serde` for serialization
    and snapshots). Public `PandaQuQ/robroz` consumes it behind an optional
    Cargo feature (`protocol-session`, off by default) so public builds always
@@ -45,7 +45,7 @@ human-in-the-loop interrupts** (as popularized by LangGraph).
 
 ---
 
-## 1. `robroz-session` Core Data Model
+## 1. `protoworkol` Core Data Model
 
 ### 1.1 Roles, Labels, and Payload Sorts
 
@@ -389,7 +389,7 @@ pub enum EventSource {
 }
 
 /// Pure effect descriptions emitted by `SessionMonitor` and executed by `host`
-/// (keeping `robroz-session` 100% IO-free).
+/// (keeping `protoworkol` 100% IO-free).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MonitorEffect {
@@ -496,7 +496,7 @@ across host restarts.
 In conventional multi-agent orchestration, handing off a completed step incurs
 two redundant LLM stages: the upstream agent burns a turn writing a natural-
 language summary, and the downstream agent burns turns reading that summary and
-re-locating files. `robroz-session` collapses both stages to zero via **typed
+re-locating files. `protoworkol` collapses both stages to zero via **typed
 shared artifact slots** with **affine write-ownership transfer**:
 
 ```rust
@@ -542,7 +542,7 @@ pub struct ArtifactSlotMeta {
 ## 5. Rust Affine Typestate Endpoint API
 
 In Java Scribble toolchains, endpoint linearity must be checked at runtime via
-`LinearityException`. In Rust, `robroz_session::typestate` encodes the
+`LinearityException`. In Rust, `protoworkol::typestate` encodes the
 two highest-risk host state machines as zero-cost affine typestates consuming
 `self` by value (marked `#[must_use]`):
 
@@ -602,7 +602,7 @@ minting the sole `Active` handle for `BroB`.
 
 ### 6.1 Built-in Global Protocols
 
-`robroz_session::protocols` ships three validated, pre-projected global
+`protoworkol::protocols` ships three validated, pre-projected global
 protocols (version `1`):
 
 1. **`task_with_approval`** (roles: `user`, `host`, `bro`):
@@ -802,10 +802,10 @@ without duplicating protocol logic.
 
 ## 8. Private Component Packaging and Delivery Split
 
-### 8.1 Standalone Private Repository (`PandaQuQ/robroz-session`)
+### 8.1 Standalone Private Repository (`PandaQuQ/protoworkol`)
 
-`robroz-session` is hosted in its own **private** repository
-(`PandaQuQ/robroz-session`) and consumed by public `PandaQuQ/robroz` as an
+`protoworkol` is hosted in its own **private** repository
+(`PandaQuQ/protoworkol`) and consumed by public `PandaQuQ/robroz` as an
 **optional Cargo dependency** gated behind feature `protocol-session` (disabled
 by default):
 
@@ -813,21 +813,21 @@ by default):
 # host/Cargo.toml (conceptual; pinned by git tag or commit rev)
 [features]
 default = []
-protocol-session = ["dep:robroz-session"]
+protocol-session = ["dep:protoworkol"]
 
 [dependencies]
-robroz-session = { git = "https://github.com/PandaQuQ/robroz-session.git", tag = "v0.1.0", optional = true }
+protoworkol = { git = "ssh://git@github.com/PandaQuQ/protoworkol.git", tag = "v0.1.0", optional = true }
 ```
 
 - **Public builds stay green:** `cargo build` / `cargo test` in public `robroz`
   without `--features protocol-session` compiles cleanly with zero private
   credentials (using a thin no-op adapter behind `#[cfg(not(feature = "protocol-session"))]`).
 - **Authenticated self-fetch:** `robroz` CI and production builds pass a
-  read-only Fine-grained PAT or Deploy Key via CI secret / Docker BuildKit
+  read-only Deploy Key (`PROTOWORKOL_SSH_KEY`) via CI secret / Docker BuildKit
   `--mount=type=secret` (never copied into image layers or committed files) and
   build with `--features protocol-session`.
 
-### 8.2 PR-A: `PandaQuQ/robroz-session` (Private Pure-Rust Crate)
+### 8.2 PR-A: `PandaQuQ/protoworkol` (Private Pure-Rust Crate)
 - Implement `GlobalType`, `LocalType`, `validate`, `project` + `merge_local`
   (`[mrg-id]`, `[mrg-bra]`, `[mrg-rec]`), `Efsm::from_local` + `allowed_labels`,
   `TransitionMode` (`AgentTurn` / `ControlOnly` / `ExternalEvent` / `HumanInput`),
