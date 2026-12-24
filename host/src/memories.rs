@@ -72,7 +72,8 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             applied_at TEXT NOT NULL
         );",
     )?;
-    split_profile_library(conn)
+    split_profile_library(conn)?;
+    crate::memory_retrieval::migrate(conn)
 }
 
 const SPLIT_PROFILE: &str = "split_profile_library";
@@ -249,12 +250,12 @@ pub(crate) const MEMORY_PROMPT_MAX: usize = 4000;
 /// at it (only reachable with rows written before the budget existed).
 pub const PROFILE_MEMORY_MAX: usize = 1000;
 
-const MEMORY_PROMPT_HEADER: &str = "You remember:";
+pub(crate) const MEMORY_PROMPT_HEADER: &str = "You remember:";
 const PROFILE_PROMPT_HEADER: &str = "About the user:";
 
 /// One line per memory. Newlines in the text are flattened so the paragraph
 /// stays one memory per line.
-fn prompt_line(memory: &Memory) -> String {
+pub(crate) fn prompt_line(memory: &Memory) -> String {
     let text = memory.text.split_whitespace().collect::<Vec<_>>().join(" ");
     format!("[{}] {}", memory.kind.as_str(), text)
 }
@@ -315,6 +316,7 @@ fn section_with(
 /// by the `shared` ones (each part newest-first, one
 /// [`MEMORY_PROMPT_MAX`] budget, stopping at the first entry that does not
 /// fit), separated by a blank line. `None` when there is nothing to add.
+#[cfg(test)]
 pub(crate) fn prompt_sections(conn: &Connection, bot_id: &str) -> rusqlite::Result<Option<String>> {
     let mut remembered = kept_for(conn, bot_id)?;
     remembered.extend(shared_kept(conn)?);

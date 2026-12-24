@@ -426,6 +426,19 @@ fn start_task(
     let claimed_at = newer_than(&task.updated_at);
     // Hidden group turns never split: each would cost an extra model call.
     let routing = cfg.router && cfg.model.is_some() && !task.turn_hidden;
+    // Retrieve memories before taking the SQLite lock so optional embedding
+    // HTTP requests never block other DB readers/writers.
+    let retrieved_memories = if cfg.model.is_some() {
+        let retrieval_cfg = crate::memory_retrieval::RetrievalConfig::from_env();
+        crate::memory_retrieval::prompt_sections_for_task(
+            db,
+            &task.assignee_bot_id,
+            &task.prompt,
+            &retrieval_cfg,
+        )?
+    } else {
+        None
+    };
     let (claimed, memory_section, route) = db.with(|conn| -> rusqlite::Result<_> {
         let route = match routing {
             true => Route::On(crate::router::load(conn, &task.id)?),
@@ -438,7 +451,7 @@ fn start_task(
         };
         let section = if cfg.model.is_some() {
             system_extra(
-                crate::memories::prompt_sections(conn, &task.assignee_bot_id)?,
+                retrieved_memories.clone(),
                 crate::skills::prompt_section(&crate::skills::kept_for(conn, &task.assignee_bot_id, &task.group_id)?),
             )
         } else {
