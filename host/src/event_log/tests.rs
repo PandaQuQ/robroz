@@ -233,6 +233,14 @@ const NOT_TRACKED: &[(&str, &str)] = &[
         "group_tombstones",
         "name of a deleted group; written once on delete",
     ),
+    (
+        "image_attachments",
+        "immutable uploaded image metadata; attached messages are tracked via messages",
+    ),
+    (
+        "message_images",
+        "immutable message-to-image join rows written in the same transaction as messages",
+    ),
 ];
 
 /// Every table [`group_cards`] reads (seen by the SQLite authorizer) is

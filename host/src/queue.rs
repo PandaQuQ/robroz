@@ -289,9 +289,9 @@ pub(crate) fn drain(conn: &Connection, now: &str) -> rusqlite::Result<Vec<String
         }
         let task_id = crate::new_id();
         tx.execute(
-            "INSERT INTO tasks (id, group_id, assignee_bot_id, prompt, state, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?5)",
-            params![task_id, head.group_id, head.bot_id, head.prompt, now],
+            "INSERT INTO tasks (id, group_id, assignee_bot_id, prompt, state, created_at, updated_at, thread_root_id)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?5, (SELECT thread_root_id FROM messages WHERE id = ?6))",
+            params![task_id, head.group_id, head.bot_id, head.prompt, now, head.message_id],
         )?;
         tx.execute(
             "UPDATE queued_messages SET state = 'dequeued', task_id = ?2, updated_at = ?3,
