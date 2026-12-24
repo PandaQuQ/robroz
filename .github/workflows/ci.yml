@@ -146,3 +146,39 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check advisories
+
+  protocol-session:
+    # Private protocol bridge tests; skipped on PRs from forks where repository
+    # secrets are unavailable so public builds remain zero-secret.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Configure SSH key for private protocol dependency
+        env:
+          PROTOWORKOL_SSH_KEY: ${{ secrets.PROTOWORKOL_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PROTOWORKOL_SSH_KEY}" ]; then
+            echo "::error::PROTOWORKOL_SSH_KEY secret is not configured"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/ssh"
+          chmod 700 "${RUNNER_TEMP}/ssh"
+          printf '%s\n' "${PROTOWORKOL_SSH_KEY}" > "${RUNNER_TEMP}/ssh/protoworkol_key"
+          chmod 600 "${RUNNER_TEMP}/ssh/protoworkol_key"
+          ssh-keyscan -t ed25519 github.com > "${RUNNER_TEMP}/ssh/known_hosts"
+          echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "${GITHUB_ENV}"
+          echo "GIT_SSH_COMMAND=ssh -i ${RUNNER_TEMP}/ssh/protoworkol_key -o IdentitiesOnly=yes -o UserKnownHostsFile=${RUNNER_TEMP}/ssh/known_hosts -o StrictHostKeyChecking=yes" >> "${GITHUB_ENV}"
+      - name: Format check
+        run: cargo fmt --manifest-path extensions/protocol-session/Cargo.toml -- --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --manifest-path extensions/protocol-session/Cargo.toml --all-targets -- -D warnings
+      - name: Test protocol-session bridge
+        run: cargo test --manifest-path extensions/protocol-session/Cargo.toml
+      - name: Clean up SSH key
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/ssh"

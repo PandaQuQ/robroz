@@ -15,6 +15,7 @@ default-members = [
     "crates/robroz-mcp",
     "runner",
 ]
+exclude = ["extensions/protocol-session"]
 resolver = "2"
 
 [workspace.package]

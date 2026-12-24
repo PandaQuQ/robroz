@@ -1,8 +1,9 @@
 //! Allow rules for auto-review.
 //!
-//! - `GET    /api/settings/review-rules`       confirmed rules only, oldest first
-//! - `POST   /api/settings/review-rules`       `{text}` → 202 `{approvalId}`, a `rule_add` card
-//! - `DELETE /api/settings/review-rules/{id}`  → 202 `{approvalId}`, a `rule_delete` card
+//! - `GET    /api/settings/review-rules`          confirmed rules only, oldest first
+//! - `GET    /api/settings/review-rules/pending`  pending `rule_add` / `rule_delete` cards, oldest first
+//! - `POST   /api/settings/review-rules`          `{text}` → 202 `{approvalId}`, a `rule_add` card
+//! - `DELETE /api/settings/review-rules/{id}`     → 202 `{approvalId}`, a `rule_delete` card
 //!
 //! `POST` and `DELETE` never change the list. They raise a confirm card that
 //! is shown on the settings page itself, not in any chat: the client fetches
@@ -17,8 +18,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use robroz_contract::{
-    CreateReviewRule, ReviewRule, ReviewRuleCreated, ReviewRules, REVIEW_RULE_MAX,
-    SETTINGS_APPROVAL_BOT_ID,
+    CreateReviewRule, PendingReviewRules, ReviewRule, ReviewRuleCreated, ReviewRules,
+    REVIEW_RULE_MAX, SETTINGS_APPROVAL_BOT_ID,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -81,8 +82,8 @@ fn raise(
     let id = new_id();
     let now = now_rfc3339();
     conn.execute(
-        "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision, created_at, answered_at, rule_id, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, ?7, ?8)",
+        "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision, created_at, answered_at, rule_id, expires_at, summary_kind, subject)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, ?7, ?8, ?9, ?10)",
         params![
             id,
             SETTINGS_GROUP,
@@ -91,7 +92,9 @@ fn raise(
             text,
             now,
             rule_id,
-            super::expires_at(&now, super::approval_ttl())
+            super::expires_at(&now, super::approval_ttl()),
+            action,
+            text,
         ],
     )?;
     Ok(id)
@@ -109,6 +112,15 @@ pub(crate) async fn list_rules(State(state): State<AppState>) -> Response {
     let conn = lock_db(&state);
     match list(&conn) {
         Ok(rules) => (StatusCode::OK, Json(ReviewRules { rules })).into_response(),
+        Err(err) => db_error(err),
+    }
+}
+
+pub(crate) async fn list_pending(State(state): State<AppState>) -> Response {
+    let conn = lock_db(&state);
+    let now = now_rfc3339();
+    match crate::approvals::list_pending_rule_cards(&conn, &now) {
+        Ok(approvals) => (StatusCode::OK, Json(PendingReviewRules { approvals })).into_response(),
         Err(err) => db_error(err),
     }
 }

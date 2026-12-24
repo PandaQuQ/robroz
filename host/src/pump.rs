@@ -457,6 +457,7 @@ fn start_task(
             system_extra(
                 retrieved_memories.clone(),
                 crate::skills::prompt_section(&crate::skills::kept_for(conn, &task.assignee_bot_id, &task.group_id)?),
+                crate::context::summary_prompt_section(conn, &task.group_id, &task.assignee_bot_id)?,
             )
         } else {
             None
@@ -674,6 +675,35 @@ fn finish_start(
                 ],
             )
         })?;
+        if reply.failure.is_none() {
+            let reply_text =
+                std::fs::read_to_string(robroz_runner::reply_path(control_dir)).unwrap_or_default();
+            let input_tokens = crate::usage::estimate_tokens(robroz_model::SYSTEM_PROMPT)
+                + crate::usage::estimate_tokens(&task.prompt);
+            let output_tokens = crate::usage::estimate_tokens(&reply_text);
+            let _ = db.with(|conn| {
+                let model_name = crate::model_settings::effective_config(conn)
+                    .ok()
+                    .and_then(|c| c.model)
+                    .unwrap_or_else(|| "unknown".to_string());
+                crate::usage::record_for_bot(
+                    conn,
+                    &task.assignee_bot_id,
+                    &model_name,
+                    input_tokens,
+                    output_tokens,
+                    true,
+                )
+            });
+        }
+        if !reply.recorded_steps.is_empty() {
+            db.with(|conn| {
+                for step in &reply.recorded_steps {
+                    crate::recorded_steps::record(conn, &task.id, step)?;
+                }
+                Ok::<(), rusqlite::Error>(())
+            })?;
+        }
         if let Some(pending) = reply.pending {
             let updated_at = newer_than(claimed_at);
             if let Err(err) = crate::mcp_tools::save_pending(control_dir, &pending) {
@@ -1045,8 +1075,12 @@ fn write_prompt(control_dir: &Path, prompt: &str) -> std::io::Result<()> {
 
 /// Delete `tasks/{taskId}/intent` from the volume. Missing is fine.
 /// Join the memory and skill paragraphs, in that order. Missing ones are omitted.
-fn system_extra(memory: Option<String>, skill: Option<String>) -> Option<String> {
-    let parts: Vec<String> = [memory, skill]
+fn system_extra(
+    memory: Option<String>,
+    skill: Option<String>,
+    summary: Option<String>,
+) -> Option<String> {
+    let parts: Vec<String> = [memory, skill, summary]
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
@@ -1194,6 +1228,7 @@ fn write_reply(
         pending,
         silent,
         router_failed,
+        recorded_steps: ctx.recorded_steps,
     }
 }
 
@@ -1301,6 +1336,8 @@ struct Reply {
     silent: bool,
     /// A Router step failed: the task ends with 「没写出结果」 and no delivery.
     router_failed: bool,
+    /// Steps executed during the model/tool loop (#231).
+    recorded_steps: Vec<crate::recorded_steps::NewStep>,
 }
 
 fn block_mcp_task(

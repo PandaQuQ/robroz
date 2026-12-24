@@ -12,8 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use robroz_contract::{
     clean_answered_by, Answer, ApprovalAction, ApprovalDecision, ApprovalExpireCause,
-    ApprovalForbidden, ApprovalForbiddenReason, ApprovalReasonCode, CreateApproval, Event,
-    ReminderState, APPROVAL_EXPIRED_REASON, APPROVAL_FORBIDDEN, APPROVAL_SUMMARY_MAX,
+    ApprovalForbidden, ApprovalForbiddenReason, ApprovalReasonCode, ApprovalSummaryKind,
+    CreateApproval, Event, ReminderState, APPROVAL_EXPIRED_REASON, APPROVAL_FORBIDDEN,
+    APPROVAL_SUMMARY_MAX,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -43,7 +44,7 @@ pub(crate) const SCHEMA: &str = "
 /// Column 17 is the `reason` code (#180). Column 18 is the expiry cause (#226).
 const SELECT: &str = "SELECT a.id, a.bot_id, COALESCE(b.name, CASE WHEN a.bot_id = 'settings' THEN '设置' END), a.action, a.summary, a.path, a.decision, a.created_at, a.answered_at, a.answered_by,
             a.task_id, a.mcp_server, a.mcp_tool, a.reason, a.expires_at, u.id, u.name,
-            a.reason_code, a.expire_cause
+            a.reason_code, a.expire_cause, a.summary_kind, a.subject
      FROM approvals a LEFT JOIN bots b ON b.id = a.bot_id
      LEFT JOIN users u ON b.id IS NOT NULL AND u.id = COALESCE(b.owner_user_id, 'local-admin')
      WHERE (b.id IS NOT NULL OR a.bot_id = 'settings')";
@@ -103,6 +104,46 @@ pub(crate) fn parse_decision(text: String) -> rusqlite::Result<ApprovalDecision>
         .ok_or_else(|| bad_column(6, &text))
 }
 
+/// Derive `summaryKind` + `subject` for rows written before #223 added the
+/// columns, so existing DB rows also carry structured fields without backfill.
+fn derive_legacy_summary(
+    action: ApprovalAction,
+    summary: &str,
+    mcp_server: Option<&str>,
+    mcp_tool: Option<&str>,
+) -> (Option<ApprovalSummaryKind>, Option<String>) {
+    match action {
+        ApprovalAction::RuleAdd => (
+            Some(ApprovalSummaryKind::RuleAdd),
+            Some(summary.to_string()),
+        ),
+        ApprovalAction::RuleDelete => (
+            Some(ApprovalSummaryKind::RuleDelete),
+            Some(summary.to_string()),
+        ),
+        ApprovalAction::Call => {
+            let subj = mcp_server
+                .zip(mcp_tool)
+                .map(|(s, t)| format!("{s}.{t}"))
+                .or_else(|| Some(summary.to_string()));
+            (Some(ApprovalSummaryKind::McpCall), subj)
+        }
+        _ => {
+            if let Some(rest) = summary.strip_prefix(GATE_PREFIX) {
+                let subj =
+                    if rest.is_empty() || rest == robroz_contract::host_text::GATE_FALLBACK_LINE {
+                        None
+                    } else {
+                        Some(rest.to_string())
+                    };
+                (Some(ApprovalSummaryKind::ExternalWrite), subj)
+            } else {
+                (Some(ApprovalSummaryKind::Custom), Some(summary.to_string()))
+            }
+        }
+    }
+}
+
 fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let action = parse_action(row.get(3)?)?;
     let decision: Option<String> = row.get(6)?;
@@ -120,20 +161,32 @@ fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         answered_at.as_deref(),
         row.get::<_, Option<String>>(18)?.as_deref(),
     );
+    let summary: String = row.get(4)?;
+    let mcp_server: Option<String> = row.get(11)?;
+    let mcp_tool: Option<String> = row.get(12)?;
+    let stored_kind = row
+        .get::<_, Option<String>>(19)?
+        .as_deref()
+        .and_then(ApprovalSummaryKind::parse);
+    let stored_subject: Option<String> = row.get(20)?;
+    let (summary_kind, subject) = match stored_kind {
+        Some(kind) => (Some(kind), stored_subject),
+        None => derive_legacy_summary(action, &summary, mcp_server.as_deref(), mcp_tool.as_deref()),
+    };
     Ok(Event::Approval {
         id: row.get(0)?,
         bot_id: row.get(1)?,
         bot_name: row.get(2)?,
         action,
-        summary: row.get(4)?,
+        summary,
         path: row.get(5)?,
         decision,
         created_at: row.get(7)?,
         answered_at,
         answered_by: row.get(9)?,
         task_id: row.get(10)?,
-        mcp_server: row.get(11)?,
-        mcp_tool: row.get(12)?,
+        mcp_server,
+        mcp_tool,
         reason,
         expires_at: row.get(14)?,
         owner_user_id: row.get(15)?,
@@ -143,6 +196,9 @@ fn event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         status: Some(status),
         expired_at,
         expire_cause,
+        // v0.3 (#223): structured summary kind + subject; summary stays intact.
+        summary_kind,
+        subject,
     })
 }
 
@@ -155,8 +211,29 @@ fn load(conn: &Connection, id: &str) -> rusqlite::Result<Option<Event>> {
     .optional()
 }
 
+/// Pending (unanswered, non-expired) settings-page rule confirmation cards
+/// (`rule_add` / `rule_delete`), oldest first.
+pub(crate) fn list_pending_rule_cards(
+    conn: &Connection,
+    now: &str,
+) -> rusqlite::Result<Vec<Event>> {
+    let mut stmt = conn.prepare(&format!(
+        "{SELECT} AND a.group_id = ?1 AND a.action IN ('rule_add', 'rule_delete')
+         AND a.decision IS NULL
+         AND (a.expires_at IS NULL OR a.expires_at > ?2)
+         AND {APPROVALS_ONLY}
+         ORDER BY a.created_at, a.rowid"
+    ))?;
+    let rows = stmt.query_map(
+        params![crate::review::rules::SETTINGS_GROUP, now],
+        event_from_row,
+    )?;
+    rows.collect()
+}
+
 /// `GET /api/approvals/{id}`: one approval card the owner can see, in the
-/// same shape as in events. Settings-page rule cards are only reachable here.
+/// same shape as in events. Settings-page rule cards are also listed by
+/// `GET /api/settings/review-rules/pending`.
 pub(crate) async fn get_approval(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -436,8 +513,8 @@ fn insert_bro_card(
         let gate = crate::review::open_gate(&tx, &now)?;
         tx.execute(
             "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision, created_at, answered_at,
-                                    review_state, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, NULL, ?8, ?9)",
+                                    review_state, expires_at, summary_kind, subject)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, NULL, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 card_group,
@@ -447,7 +524,9 @@ fn insert_bro_card(
                 path,
                 now,
                 gate.review_state,
-                gate.expires_at
+                gate.expires_at,
+                ApprovalSummaryKind::Custom.as_str(),
+                summary,
             ],
         )?;
         tx.commit()?;
@@ -534,11 +613,23 @@ pub(crate) fn gate_task(
         return Ok(());
     };
     let gate = crate::review::open_gate(conn, now)?;
+    let subject = own_gate_line(prompt);
     conn.execute(
         "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision, created_at, answered_at, task_id, intent_hash,
-                               review_state, expires_at)
-         SELECT ?1, ?8, assignee_bot_id, 'send', ?2, NULL, NULL, ?3, NULL, id, ?4, ?6, ?7 FROM tasks WHERE id = ?5",
-        params![new_id(), gate_summary(prompt), now, hash, task_id, gate.review_state, gate.expires_at, group],
+                               review_state, expires_at, summary_kind, subject)
+         SELECT ?1, ?8, assignee_bot_id, 'send', ?2, NULL, NULL, ?3, NULL, id, ?4, ?6, ?7, ?9, ?10 FROM tasks WHERE id = ?5",
+        params![
+            new_id(),
+            gate_summary(prompt),
+            now,
+            hash,
+            task_id,
+            gate.review_state,
+            gate.expires_at,
+            group,
+            ApprovalSummaryKind::ExternalWrite.as_str(),
+            subject,
+        ],
     )?;
     Ok(())
 }
@@ -558,11 +649,25 @@ pub(crate) fn gate_mcp_task(
         return Ok(());
     };
     let gate = crate::review::open_gate(conn, now)?;
+    let subject = format!("{server}.{tool}");
     conn.execute(
         "INSERT INTO approvals (id, group_id, bot_id, action, summary, path, decision, created_at, answered_at, task_id, intent_hash, mcp_server, mcp_tool,
-                               review_state, expires_at)
-         SELECT ?1, ?10, assignee_bot_id, 'call', ?2, NULL, NULL, ?3, NULL, id, ?4, ?5, ?6, ?8, ?9 FROM tasks WHERE id = ?7",
-        params![new_id(), summary, now, hash, server, tool, task_id, gate.review_state, gate.expires_at, group],
+                               review_state, expires_at, summary_kind, subject)
+         SELECT ?1, ?10, assignee_bot_id, 'call', ?2, NULL, NULL, ?3, NULL, id, ?4, ?5, ?6, ?8, ?9, ?11, ?12 FROM tasks WHERE id = ?7",
+        params![
+            new_id(),
+            summary,
+            now,
+            hash,
+            server,
+            tool,
+            task_id,
+            gate.review_state,
+            gate.expires_at,
+            group,
+            ApprovalSummaryKind::McpCall.as_str(),
+            subject,
+        ],
     )?;
     Ok(())
 }
@@ -1026,5 +1131,66 @@ mod tests {
             robroz_contract::SETTINGS_APPROVAL_BOT_ID,
             robroz_contract::SETTINGS_APPROVAL_BOT_NAME
         )));
+    }
+}
+
+#[cfg(test)]
+mod summary_kind_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_rows_derive_all_five_summary_kinds() {
+        assert_eq!(
+            derive_legacy_summary(ApprovalAction::Send, "要对外写入：发送周报", None, None,),
+            (
+                Some(ApprovalSummaryKind::ExternalWrite),
+                Some("发送周报".to_string())
+            )
+        );
+        assert_eq!(
+            derive_legacy_summary(
+                ApprovalAction::Send,
+                &format!(
+                    "{GATE_PREFIX}{}",
+                    robroz_contract::host_text::GATE_FALLBACK_LINE
+                ),
+                None,
+                None,
+            ),
+            (Some(ApprovalSummaryKind::ExternalWrite), None)
+        );
+        assert_eq!(
+            derive_legacy_summary(
+                ApprovalAction::Call,
+                "调用 notes.write",
+                Some("notes"),
+                Some("write"),
+            ),
+            (
+                Some(ApprovalSummaryKind::McpCall),
+                Some("notes.write".to_string())
+            )
+        );
+        assert_eq!(
+            derive_legacy_summary(ApprovalAction::RuleAdd, "允许读 docs/", None, None),
+            (
+                Some(ApprovalSummaryKind::RuleAdd),
+                Some("允许读 docs/".to_string())
+            )
+        );
+        assert_eq!(
+            derive_legacy_summary(ApprovalAction::RuleDelete, "允许读 docs/", None, None),
+            (
+                Some(ApprovalSummaryKind::RuleDelete),
+                Some("允许读 docs/".to_string())
+            )
+        );
+        assert_eq!(
+            derive_legacy_summary(ApprovalAction::Delete, "删除临时缓存", None, None),
+            (
+                Some(ApprovalSummaryKind::Custom),
+                Some("删除临时缓存".to_string())
+            )
+        );
     }
 }

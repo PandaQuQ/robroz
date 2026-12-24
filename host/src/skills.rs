@@ -48,7 +48,9 @@ pub(crate) const SCHEMA: &str = "
         status TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        forgotten_at TEXT
+        forgotten_at TEXT,
+        source_task_id TEXT,
+        steps_json TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS skills_slug_live ON skills(slug) WHERE forgotten_at IS NULL;
     CREATE TABLE IF NOT EXISTS group_skills (
@@ -60,12 +62,19 @@ pub(crate) const SCHEMA: &str = "
 ";
 
 /// The last column is the open confirm card of a pending skill, if any.
+pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let _ = conn.execute("ALTER TABLE skills ADD COLUMN source_task_id TEXT", []);
+    let _ = conn.execute("ALTER TABLE skills ADD COLUMN steps_json TEXT", []);
+    Ok(())
+}
+
 const SELECT: &str =
     "SELECT skills.id, skills.scope, skills.slug, skills.title, skills.instruction,
             skills.source, skills.status, skills.created_at, skills.updated_at,
             (SELECT a.id FROM approvals a
              WHERE a.subject_kind = 'skill' AND a.subject_id = skills.id AND a.decision IS NULL
-             ORDER BY a.created_at LIMIT 1)
+             ORDER BY a.created_at LIMIT 1),
+            skills.source_task_id, skills.steps_json
      FROM skills";
 /// Newest change first; rowid breaks ties within the same millisecond.
 const ORDER: &str = "ORDER BY skills.updated_at DESC, skills.rowid DESC";
@@ -102,13 +111,14 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Skill> {
         } else {
             None
         },
-        // v0.3 contract fields (#231); the host does not record steps yet.
-        source_task_id: None,
-        steps: None,
+        source_task_id: row.get(10)?,
+        steps: row
+            .get::<_, Option<String>>(11)?
+            .and_then(|raw| serde_json::from_str(&raw).ok()),
     })
 }
 
-fn load_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<Skill>> {
+pub(crate) fn load_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<Skill>> {
     conn.query_row(
         &format!("{SELECT} WHERE id = ?1 AND forgotten_at IS NULL"),
         [id],

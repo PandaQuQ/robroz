@@ -5,7 +5,7 @@ Every HTTP endpoint on the host `robroz-host`, as implemented on `main`. The rou
 ## Conventions
 
 - **Address:** default `http://127.0.0.1:8790`, see `ROBROZ_ADDR` in [configuration.md](configuration.md). The examples below use `B=http://127.0.0.1:8790`.
-- **Token:** when the host has `ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE` set, **every** `/api` request must send `Authorization: Bearer <your-token>`, including local ones. Missing or wrong returns 401 `{"error":"缺少或错误的令牌","code":"token_rejected"}` (Missing or wrong token), with `WWW-Authenticate: Bearer` (`host/src/auth.rs:check_bearer`). With no token set, there is no auth. The examples below omit this header.
+- **Token:** when the host has `ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE` set, **every** `/api` request must send `Authorization: Bearer <your-token>`, including local ones. Missing or wrong returns 401 `{"error":"缺少或错误的令牌","code":"token_rejected"}` (Missing or wrong token), with `WWW-Authenticate: Bearer` (`host/src/auth.rs:check_bearer`). With no token set, there is no auth. The examples below omit this header. Failed token attempts are rate-limited per IPv4 address (IPv4-mapped IPv6 normalized to IPv4) or per IPv6 `/64` prefix (default 20 failures per 60s); further attempts return 429 `{"error":"令牌尝试次数过多，请稍后再试","code":"too_many_requests"}` with a numeric `Retry-After` header. Client IP comes from the TCP peer address unless `ROBROZ_TRUSTED_PROXIES` matches the peer.
 - **Format:** requests and responses are JSON, with camelCase field names. Send `Content-Type: application/json` with a JSON body.
 - **Errors:** errors the host itself writes are `{"error":"原文","code":"…"}` (`host/src/lib.rs:error_response`). A database error is always 500 `{"error":"数据库错误","code":"database_error"}`. See [Error codes](#error-codes-v02).
 - **Host text constants:** every Chinese string the host writes for the client (`error` bodies, card `progress` / `failure` / `reason`, delivery `summary`, settings test errors, Watchdog hints) is a `pub const` in `robroz_contract::host_text`. `HOST_UI_STRINGS` lists them all as `(name, text)`, including the older root constants such as `APPROVAL_EXPIRED_REASON`. A constant named `*_PREFIX` is followed by runtime text (an error, a name, a number). A constant named `*_SUFFIX` ends a sentence after a number; prefer `step_timeout_hint` / `stall_hint`, which build the whole line. Text built at run time (`step_timeout_hint`, `stall_hint`, `using_tool`, `router_step_progress`) is a function, not a `HOST_UI_STRINGS` entry. `router_step_progress(n, m)` is the Router step line 「{n}/{m} 步」 and `parse_router_step_progress` reads it back, and the client shows "Step n of m". `TOOL_CALL_FAILED_PREFIX` and `TOOL_STILL_NEEDS_APPROVAL` are tool results the host hands to the model; they are listed because a bro's reply can carry them onto a card. Clients should map these by constant, not by copied text. Text sent only to the model and log lines are not included.
@@ -1130,7 +1130,7 @@ When a model is configured, the host adds two memory blocks to the system prompt
 1. **`About the user:`** (unchanged) the personal profile library: `scope` `user`, `status=kept`, not forgotten. It has its own budget of 1,000 characters of stored `text` (Unicode scalar values, as for `memory_too_long`; the header and the `[kind]` prefixes are not counted), so a library within its budget is always injected in full and never competes with the bro's 4,000-character block. Only older databases can be over it: then the newest entries are kept and older whole entries are left out.
 2. **`You remember:`** the bro's own memories (`scope` `bot:<assignee>`), then the `shared` ones, each `status=kept` and not forgotten, newest `updatedAt` first within each part. One budget of 4,000 characters for the whole block, header included. Lines are added in that order and the block stops at the first entry that does not fit, so a later (older or `shared`) entry never takes the place of one before it, and no line is cut (`prompt_section`).
 
-Both blocks have one line per item `[kind] text`. A bro never gets another bro's memories. When `You remember:` exceeds 4,000 characters, planned retrieval (default local SQLite FTS5, optional vector/hybrid via `ROBROZ_MEMORY_RETRIEVAL`; see [memory-and-skills.md](memory-and-skills.md) and [configuration.md](configuration.md#memory-retrieval)) selects relevant entries within the 4,000-character budget without changing `/api/memories` wire types.
+Both blocks have one line per item `[kind] text`. A bro never gets another bro's memories. When `You remember:` exceeds 4,000 characters, host retrieval (default local SQLite FTS5, optional vector/hybrid via `ROBROZ_MEMORY_RETRIEVAL`; see [memory-and-skills.md](memory-and-skills.md) and [configuration.md](configuration.md#memory-retrieval)) selects relevant entries within the 4,000-character budget without changing `/api/memories` wire types.
 
 ---
 
@@ -1336,6 +1336,15 @@ Lists only confirmed rules, in the order they were added.
 ```sh
 curl -s $B/api/settings/review-rules
 # {"rules":[{"id":"<ruleId>","text":"允许合并 CI 全绿的 PR","createdAt":"2026-11-24T10:00:00.000Z"}]}
+```
+
+#### GET /api/settings/review-rules/pending
+
+Lists pending (unanswered, non-expired) `rule_add` and `rule_delete` confirmation cards, oldest first. Each item has the same `approval` object shape as `GET /api/approvals/{id}`.
+
+```sh
+curl -s $B/api/settings/review-rules/pending
+# {"approvals":[{"kind":"approval","id":"<approvalId>","botId":"settings","botName":"设置","action":"rule_add","summary":"允许合并 CI 全绿的 PR","decision":null,"status":"pending","createdAt":"...","expiresAt":"..."}]}
 ```
 
 #### POST /api/settings/review-rules

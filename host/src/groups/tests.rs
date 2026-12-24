@@ -764,3 +764,66 @@ fn like_snippets_cut_around_the_match() {
     assert!(s.contains("周报"));
     assert_eq!(super::like_snippet("短周报", "周报"), "短周报");
 }
+
+#[tokio::test]
+async fn group_leader_and_protocol_status_endpoints_enforce_permissions() {
+    let h = harness();
+    let (st, created) = h
+        .call(
+            None,
+            "POST",
+            "/api/groups",
+            Some(json!({ "name": "Ops Room" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let g = created["id"].as_str().unwrap().to_string();
+
+    // Non-member bot rejected with 400.
+    let (status, _) = h
+        .call(
+            None,
+            "PATCH",
+            &format!("/api/groups/{g}/leader"),
+            Some(json!({ "leaderBotId": "ghost_bot" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Clearing leader (null) succeeds for creator/admin.
+    let (status, body) = h
+        .call(
+            None,
+            "PATCH",
+            &format!("/api/groups/{g}/leader"),
+            Some(json!({ "leaderBotId": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["groupId"], g);
+    assert!(body["leaderBotId"].is_null());
+
+    // Non-member user (OTTO) rejected with 403 on protocol-status.
+    let (status, _) = h
+        .call(
+            Some(OTTO),
+            "GET",
+            &format!("/api/groups/{g}/protocol-status"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Creator reads protocol-status -> 200 OK.
+    let (status, view) = h
+        .call(
+            None,
+            "GET",
+            &format!("/api/groups/{g}/protocol-status"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(view["groupId"], g);
+    assert_eq!(view["headSeq"], 0);
+}

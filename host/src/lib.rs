@@ -20,12 +20,14 @@ mod approvals;
 pub mod auth;
 mod bros;
 mod choices;
+mod context;
 mod env_num;
 mod error_code;
 pub mod event_log;
 mod extract;
 mod failure;
 pub(crate) mod follow_ups;
+pub mod group_projection;
 mod groups;
 mod handoff;
 mod mcp;
@@ -35,8 +37,10 @@ mod memory_retrieval;
 mod model_settings;
 mod progress;
 mod proposals;
+pub mod protocol_session;
 mod pump;
 mod queue;
+pub mod recorded_steps;
 pub mod responder;
 pub mod review;
 mod router;
@@ -54,7 +58,9 @@ mod timeouts;
 mod tools;
 pub mod turns;
 mod unread;
+pub mod usage;
 mod users;
+pub use users::CurrentUser;
 pub mod watchdog;
 
 pub use pump::{pump, pump_with, Db, PumpConfig};
@@ -82,6 +88,7 @@ pub struct Host {
     image: String,
     get_limit: u64,
     token: Option<auth::ApiToken>,
+    trusted_proxies: auth::TrustedProxies,
     model: Option<Arc<dyn robroz_model::Model>>,
     mcp: Arc<dyn crate::mcp_tools::McpRuntime>,
     /// Set by [`Host::with_offloaded_steps`]: model steps run off the pump
@@ -145,6 +152,7 @@ impl Host {
             image: image.into(),
             get_limit: get_limit_from_env(),
             token: None,
+            trusted_proxies: auth::TrustedProxies::default(),
             model: None,
             mcp: crate::mcp_tools::real_mcp(),
             offload: None,
@@ -175,6 +183,12 @@ impl Host {
     /// Require `Authorization: Bearer <token>` on every request. `None` keeps it open.
     pub fn with_token(mut self, token: Option<auth::ApiToken>) -> Self {
         self.token = token;
+        self
+    }
+
+    /// Reverse proxies allowed to supply `X-Forwarded-For` for token rate limiting (#234).
+    pub fn with_trusted_proxies(mut self, trusted_proxies: auth::TrustedProxies) -> Self {
+        self.trusted_proxies = trusted_proxies;
         self
     }
 
@@ -322,8 +336,13 @@ impl Host {
             open_streams: self.open_streams.clone(),
         })
         .layer(axum::middleware::from_fn(users::identify));
-        auth::require_token(router, self.token.clone())
-            .layer(axum::middleware::from_fn(error_code::add_error_code))
+        auth::require_token_with_config(
+            router,
+            self.token.clone(),
+            auth::AuthRateLimiter::default(),
+            self.trusted_proxies.clone(),
+        )
+        .layer(axum::middleware::from_fn(error_code::add_error_code))
     }
 
     /// One pass over queued and running tasks. The binary calls this in a loop on
@@ -454,6 +473,14 @@ fn router_from(state: AppState) -> Router {
         .route("/api/groups/{id}/tasks", post(create_task))
         .route("/api/groups/{id}/say", post(say::say))
         .route("/api/queue/{id}/remove", post(queue::remove_route))
+        .route(
+            "/api/groups/{id}/bros/{bot_id}/context",
+            get(context::get_context),
+        )
+        .route(
+            "/api/groups/{id}/bros/{bot_id}/compact",
+            post(context::compact_context),
+        )
         .route("/api/groups/{id}/events", get(list_events))
         .route(
             "/api/groups/{id}/handoffs/{handoff_id}/transcript",
@@ -462,8 +489,24 @@ fn router_from(state: AppState) -> Router {
         .route("/api/groups/{id}/unread", get(unread::group_unread))
         .route("/api/groups/{id}/read", post(unread::mark_read))
         .route("/api/unread", get(unread::list_unread))
+        .route("/api/usage", get(usage::get_usage))
+        .route("/api/usage/csv", get(usage::get_usage_csv))
         .route("/api/groups/{id}/stream", get(stream::stream_events))
         .route("/api/tasks/{id}/resume", post(resume_task))
+        .route("/api/tasks/{id}/steps", get(recorded_steps::get_task_steps))
+        .route(
+            "/api/sessions/{id}/protocol",
+            get(protocol_session::get_protocol_session),
+        )
+        .route("/api/groups/{id}/leader", patch(groups::set_group_leader))
+        .route(
+            "/api/groups/{id}/protocol-status",
+            get(groups::get_group_protocol_status),
+        )
+        .route(
+            "/api/tasks/{id}/skill",
+            post(recorded_steps::save_task_skill),
+        )
         .route("/api/schedules", post(create_schedule))
         .route("/api/groups/{id}/schedules", get(routines::list_schedules))
         .route("/api/schedules/{id}", patch(routines::update_schedule))
@@ -510,6 +553,10 @@ fn router_from(state: AppState) -> Router {
         .route(
             "/api/settings/review-rules",
             get(review::rules::list_rules).post(review::rules::create_rule),
+        )
+        .route(
+            "/api/settings/review-rules/pending",
+            get(review::rules::list_pending),
         )
         .route(
             "/api/settings/review-rules/{id}",
@@ -659,6 +706,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(memories::SCHEMA)?;
     memories::migrate(conn)?;
     conn.execute_batch(skills::SCHEMA)?;
+    skills::migrate(conn)?;
+    conn.execute_batch(recorded_steps::SCHEMA)?;
     let _ = conn.execute("ALTER TABLE tasks ADD COLUMN needs_setup TEXT", []);
     // PR-C3: `Status.startedAt`, when the current round first ran. No
     // backfill: a task already past its claim gets it on its next claim.
@@ -681,6 +730,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(handoff::SCHEMA)?;
     conn.execute_batch(router::SCHEMA)?;
     conn.execute_batch(timeouts::SCHEMA)?;
+    conn.execute_batch(protocol_session::SCHEMA)?;
+    conn.execute_batch(group_projection::SCHEMA)?;
+    conn.execute_batch(context::SCHEMA)?;
+    conn.execute_batch(usage::SCHEMA)?;
     groups::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
