@@ -54,7 +54,9 @@ mod timeouts;
 mod tools;
 pub mod turns;
 mod unread;
+pub mod usage;
 mod users;
+pub use users::CurrentUser;
 pub mod watchdog;
 
 pub use pump::{pump, pump_with, Db, PumpConfig};
@@ -482,6 +484,8 @@ fn router_from(state: AppState) -> Router {
         .route("/api/groups/{id}/unread", get(unread::group_unread))
         .route("/api/groups/{id}/read", post(unread::mark_read))
         .route("/api/unread", get(unread::list_unread))
+        .route("/api/usage", get(usage::get_usage))
+        .route("/api/usage/csv", get(usage::get_usage_csv))
         .route("/api/groups/{id}/stream", get(stream::stream_events))
         .route("/api/tasks/{id}/resume", post(resume_task))
         .route("/api/schedules", post(create_schedule))
@@ -705,6 +709,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(router::SCHEMA)?;
     conn.execute_batch(timeouts::SCHEMA)?;
     conn.execute_batch(context::SCHEMA)?;
+    conn.execute_batch(usage::SCHEMA)?;
     groups::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
