@@ -7,12 +7,12 @@ bro 记住的关于你的事（记忆），和 bro 会的做法（技能）。�
 - 三种 `kind`：`profile`（你是谁）、`habit`（你的工作习惯）、`project`（项目记录）。
 - `scope` 分三种（PM 定的）：
   - `user` 是**个人资料库**（「关于我」）：关于你的基础信息，所有 bro 都能读。只有你能写（`POST` / `PATCH /api/memories`）。这里只放 `kind: profile`，别的 `kind` 返回 400 `profile_scope_kind`「关于我只能放 profile」。
-  - `shared` 是**所有 bro 都记得的记忆**（v0.3，契约只增不改，要 PM 审）：只存一份，不给每个 bro 复制。任何 `kind` 都行，不占「关于我」的 1000 字额度，每条照常最多 2000 个字符。只有你能写：bro 提议写 `shared` 的，照样存进它自己名下。技能不收 `shared`（400 `bad_scope`）。
+  - `shared` 是**所有 bro 都记得的记忆**（v0.3，`contract-v0.4.1`，契约只增不改）：只存一份，不给每个 bro 复制。任何 `kind` 都行，不占「关于我」的 1000 字额度，每条照常最多 2000 个字符。只有你能写：bro 提议写 `shared` 的，照样存进它自己名下。技能不收 `shared`（400 `bad_scope`）。
   - `bot:<botId>` 是**这个 bro 自己的记忆**：各个 bro 互相看不到（bro 必须存在）。
 - 读的一方（客户端、按契约解析的代码）碰到不认识的 `scope` 字符串不能报错：`robroz_contract::MemoryScope` 反序列化成 `MemoryScope::Other(原值)`，原样显示，再序列化还是原来那个字符串（`MemoryScope::from_wire`、`Memory::scope_kind()` 同理）。`MemoryScope::parse` 仍然严格，宿主机拿它校验写入，不认识的照旧 400。
 - `text` 去掉首尾空白后非空，最多 2000 个字符。
 - 个人资料库另有一个 1000 字符的额度：`scope: user`、`kept` 或 `pending`、没忘掉的条目，`text` 加起来最多 1000 个字符（按 Unicode 标量值数，和 `memory_too_long` 一样，不按字节）。`POST` / `PATCH` 会让它超过 1000 时返回 400 `profile_memory_full`「关于我最多 1000 个字」，不会悄悄丢掉。已经超过 1000 的旧库，改小或不变的 `PATCH` 仍然可以。
-- `sourceTaskId`（可选，契约只增不改，要 PM 审）：bro 提议的记忆记下是哪个任务提的；你自己写的不带。
+- `sourceTaskId`（可选，`contract-v0.4.1`，契约只增不改）：bro 提议的记忆记下是哪个任务提的；你自己写的不带。
 - 旧库迁移（只做一次）：`scope: user` 里没忘掉、`kind` 不是 `profile` 的记忆原地挪走，id、`kind`、`text`、`source`、`status`、时间戳都不变，不复制：
   - `source: bot` 的，按 `approvals` 表里关于它的确认卡（`subject_kind = memory`、`subject_id` = 记忆 id；卡回答过也还在）找到提它的 bro，这个 bro 还在就挪成 `bot:<那个 bro>`，`sourceTaskId` 取卡上的 `task_id`。待确认的那张卡还指着同一条，不新发卡。
   - `source: user` 的，或者 `bot` 的查不到卡、提它的 bro 已经不在了，挪成一条 `shared`。
@@ -62,7 +62,7 @@ Your skills:
 - `pending`、`rejected` 和忘掉的都不进去。
 - 没接模型时（没设 `ROBROZ_MODEL_KEY`）不拼，也不影响回显。
 
-### 超 4000 字符检索（v0.4 规划，默认本地 FTS5，向量可选）
+### 超 4000 字符检索（默认本地 FTS5，向量可选）
 
 当执行任务的 bro 名下记忆（`bot:<执行者>` + `shared`，`status=kept` 且未忘掉）拼出 `You remember:` 超过 4000 字符时，宿主机用当前任务 prompt 做检索，在 4000 字符预算内优先塞进最相关的整条记忆（个人资料库 `About the user:` 的 1000 字符独立预算不变，始终全量前置）：
 
@@ -74,7 +74,7 @@ Your skills:
   - 通过环境变量 `ROBROZ_MEMORY_RETRIEVAL` 显式开启（见 [configuration.md](configuration.md#memory-retrieval)），调用 OpenAI 兼容的 `{baseUrl}/embeddings` 接口生成向量并缓存于 SQLite（按 `(memory_id, updated_at, model)` 键控，修改记忆自动失效）。
   - `vector` 按余弦相似度排序；`hybrid` 用 RRF（Reciprocal Rank Fusion）合并 FTS5 与向量排序。
 - **强制降级**：`vector` / `hybrid` 未配齐、嵌入接口报错或超时（默认 `ROBROZ_MEMORY_EMBED_TIMEOUT_MS=5000`）时，**绝不阻塞或失败当前任务**；宿主机记录脱敏告警日志并自动退回本地 `fts5`（无命中再退回最新优先）。
-- **契约影响**：只改宿主机侧 prompt 选取逻辑与环境变量配置，`/api/memories` 与 `robroz-contract` 现有字段零破坏。
+- **契约影响**：只改宿主机侧 prompt 选取逻辑与环境变量配置，`/api/memories` 与 `robroz-contract` 现有字段零破坏。代码：`host/src/memory_retrieval.rs`。
 
 ## bro 怎么提议
 

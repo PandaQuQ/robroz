@@ -71,4 +71,4 @@ bro 不能直接把记忆或技能写进库里。任务顺利做完之后，它�
 
 所以记得很多也没关系，真正带给模型的是最近、仍有效、且这个群用得上的那一部分。
 
-超过 4000 字时的按相关度召回方案已定：默认走本地 SQLite FTS5（免费、离线可用），向量检索作为可选配置开关（默认关闭，见 [配置说明](../configuration.md#memory-retrieval) 与 [记忆和技能规格](../memory-and-skills.md)）。
+超过 4000 字时会按当前任务的相关度自动召回：默认走本地 SQLite FTS5（免费、离线可用），向量与混合检索作为可选配置开关（默认关闭，见 [配置说明](../configuration.md#memory-retrieval) 与 [记忆和技能规格](../memory-and-skills.md)）。
