@@ -41,6 +41,8 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
     (host_text::KEY_EMPTY, "key_empty"),
     (host_text::KEY_HAS_WHITESPACE, "key_has_whitespace"),
     (host_text::ARGS_INVALID, "args_invalid"),
+    (host_text::MCP_URL_HAS_SECRET, "mcp_url_has_secret"),
+    (host_text::MCP_ARGS_HAVE_SECRET, "mcp_args_have_secret"),
     (host_text::BAD_SCOPE, "bad_scope"),
     (host_text::BAD_STATUS, "bad_status"),
     (host_text::BAD_MEMORY_KIND, "bad_memory_kind"),

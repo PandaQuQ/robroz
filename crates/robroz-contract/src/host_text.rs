@@ -65,6 +65,12 @@ pub const KEY_EMPTY: &str = "密钥不能为空";
 pub const KEY_HAS_WHITESPACE: &str = "密钥里不能有空白";
 /// MCP server args are invalid.
 pub const ARGS_INVALID: &str = "参数无效";
+/// MCP HTTP URL embeds a plaintext secret (userinfo, query, fragment, or token).
+pub const MCP_URL_HAS_SECRET: &str =
+    "地址里不能包含明文密钥，请改放到 MCP 密钥（secrets）的请求头里";
+/// MCP stdio args embed a plaintext secret.
+pub const MCP_ARGS_HAVE_SECRET: &str =
+    "启动参数里不能包含明文密钥，请改放到 MCP 密钥（secrets）的环境变量里";
 /// Memory or skill scope is invalid.
 pub const BAD_SCOPE: &str = "scope 只能是 user 或 bot:<botId>";
 /// Memory or skill status filter is invalid.
@@ -358,6 +364,8 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("KEY_EMPTY", KEY_EMPTY),
     ("KEY_HAS_WHITESPACE", KEY_HAS_WHITESPACE),
     ("ARGS_INVALID", ARGS_INVALID),
+    ("MCP_URL_HAS_SECRET", MCP_URL_HAS_SECRET),
+    ("MCP_ARGS_HAVE_SECRET", MCP_ARGS_HAVE_SECRET),
     ("BAD_SCOPE", BAD_SCOPE),
     ("BAD_STATUS", BAD_STATUS),
     ("BAD_MEMORY_KIND", BAD_MEMORY_KIND),

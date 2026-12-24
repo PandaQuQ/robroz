@@ -256,6 +256,300 @@ fn clean_command(raw: &str) -> Result<String, &'static str> {
     Ok(command.to_string())
 }
 
+/// Split an identifier (flag name, query param, header name, or env var)
+/// into lowercase alphanumeric words across `-`, `_`, `.`, `:`, and camelCase
+/// boundaries so `api_key`, `apiKey`, `X-API-Key`, and `ACCESS_TOKEN` all
+/// tokenize consistently without matching unrelated words like `author` or `keyboard`.
+fn split_identifier_words(raw: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower = false;
+    for ch in raw.chars() {
+        if !ch.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_ascii_uppercase() && prev_lower && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(ch.to_ascii_lowercase());
+        prev_lower = ch.is_ascii_lowercase();
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn is_secret_key_name(raw: &str) -> bool {
+    let words = split_identifier_words(raw);
+    if words.is_empty() {
+        return false;
+    }
+    const SECRET_WORDS: &[&str] = &[
+        "apikey",
+        "token",
+        "secret",
+        "secrets",
+        "password",
+        "passwd",
+        "pwd",
+        "auth",
+        "authorization",
+        "credential",
+        "credentials",
+        "bearer",
+        "jwt",
+        "pat",
+        "passphrase",
+        "cookie",
+        "sessionid",
+        "sig",
+        "signature",
+    ];
+    if words.iter().any(|w| SECRET_WORDS.contains(&w.as_str())) {
+        return true;
+    }
+    if words.len() == 1 && words[0] == "key" {
+        return true;
+    }
+    const KEY_QUALIFIERS: &[&str] = &[
+        "api",
+        "access",
+        "auth",
+        "secret",
+        "private",
+        "client",
+        "app",
+        "signing",
+        "session",
+        "subscription",
+        "x",
+        "master",
+        "admin",
+        "service",
+        "mcp",
+        "bot",
+        "openai",
+        "anthropic",
+        "github",
+        "gitlab",
+        "slack",
+        "stripe",
+        "aws",
+        "gcp",
+        "azure",
+        "bearer",
+    ];
+    words.iter().any(|w| w == "key") && words.iter().any(|w| KEY_QUALIFIERS.contains(&w.as_str()))
+}
+
+/// Environment-variable placeholder references (`$TOKEN`, `${TOKEN}`, `%TOKEN%`)
+/// do not embed plaintext secrets and remain allowed in stdio args.
+fn is_env_placeholder(raw: &str) -> bool {
+    let mut v = raw.trim();
+    let lower = v.to_ascii_lowercase();
+    for scheme in ["bearer ", "basic "] {
+        if lower.starts_with(scheme) {
+            v = v[scheme.len()..].trim();
+            break;
+        }
+    }
+    if let Some(rest) = v.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    if let Some(rest) = v.strip_prefix('$') {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    if let Some(rest) = v.strip_prefix('%').and_then(|s| s.strip_suffix('%')) {
+        return !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    false
+}
+
+fn looks_like_secret_value(raw: &str) -> bool {
+    let v = raw.trim();
+    if v.is_empty() || is_env_placeholder(v) {
+        return false;
+    }
+    let lower = v.to_ascii_lowercase();
+    for scheme in ["bearer ", "basic "] {
+        if let Some(rest) = lower.strip_prefix(scheme) {
+            let token = rest.trim();
+            if !token.is_empty() && !is_env_placeholder(token) {
+                return true;
+            }
+        }
+    }
+    if v.starts_with("-----BEGIN ") {
+        return true;
+    }
+    // JWT (`eyJ<header>.<payload>.<sig>`)
+    if v.starts_with("eyJ") && v.len() >= 24 && v.split('.').count() == 3 {
+        return true;
+    }
+    // AWS access key id (`AKIA...` / `ASIA...`, 20 uppercase alphanumerics)
+    if (v.starts_with("AKIA") || v.starts_with("ASIA"))
+        && v.len() == 20
+        && v.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+    {
+        return true;
+    }
+    // Well-known provider secret prefixes with a minimum length to avoid false positives
+    const PREFIXES: &[(&str, usize)] = &[
+        ("sk-", 16),
+        ("sk_live_", 16),
+        ("sk_test_", 16),
+        ("rk_live_", 16),
+        ("pk_live_", 16),
+        ("ghp_", 16),
+        ("gho_", 16),
+        ("ghu_", 16),
+        ("ghs_", 16),
+        ("ghr_", 16),
+        ("github_pat_", 20),
+        ("glpat-", 16),
+        ("xoxb-", 16),
+        ("xoxp-", 16),
+        ("xoxa-", 16),
+        ("xoxr-", 16),
+        ("xoxs-", 16),
+        ("AIza", 20),
+        ("hf_", 16),
+        ("npm_", 16),
+        ("pypi-", 16),
+        ("sbp_", 16),
+        ("ntn_", 16),
+        ("secret_", 16),
+    ];
+    PREFIXES
+        .iter()
+        .any(|(prefix, min_len)| v.starts_with(prefix) && v.len() >= *min_len)
+}
+
+fn check_kv_pair(key: &str, value: &str) -> bool {
+    let val = value.trim();
+    if val.is_empty() || is_env_placeholder(val) {
+        return false;
+    }
+    is_secret_key_name(key) || looks_like_secret_value(val)
+}
+
+fn validate_url_no_secrets(raw_url: &str) -> Result<(), &'static str> {
+    if let Ok(parsed) = url::Url::parse(raw_url) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(robroz_contract::host_text::MCP_URL_HAS_SECRET);
+        }
+        for (k, v) in parsed.query_pairs() {
+            if check_kv_pair(&k, &v) {
+                return Err(robroz_contract::host_text::MCP_URL_HAS_SECRET);
+            }
+        }
+        if let Some(fragment) = parsed.fragment() {
+            for part in fragment.split('&') {
+                if let Some((k, v)) = part.split_once('=') {
+                    if check_kv_pair(k, v) {
+                        return Err(robroz_contract::host_text::MCP_URL_HAS_SECRET);
+                    }
+                } else if looks_like_secret_value(part) {
+                    return Err(robroz_contract::host_text::MCP_URL_HAS_SECRET);
+                }
+            }
+        }
+        if let Some(segments) = parsed.path_segments() {
+            for seg in segments {
+                if looks_like_secret_value(seg) {
+                    return Err(robroz_contract::host_text::MCP_URL_HAS_SECRET);
+                }
+            }
+        }
+    } else if looks_like_secret_value(raw_url) {
+        return Err(robroz_contract::host_text::MCP_URL_HAS_SECRET);
+    }
+    Ok(())
+}
+
+fn header_line_has_secret(raw: &str) -> bool {
+    if let Some((name, val)) = raw.split_once(':') {
+        return check_kv_pair(name, val);
+    }
+    looks_like_secret_value(raw)
+}
+
+fn is_header_flag(arg: &str) -> bool {
+    matches!(arg, "-H" | "--header" | "--headers")
+}
+
+fn validate_args_no_secrets(args: &[String]) -> Result<(), &'static str> {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].trim();
+        if arg.is_empty() {
+            i += 1;
+            continue;
+        }
+        // Check embedded HTTP URLs passed to stdio bridges (e.g. `mcp-remote https://...?api_key=...`).
+        if (arg.starts_with("http://") || arg.starts_with("https://"))
+            && validate_url_no_secrets(arg).is_err()
+        {
+            return Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET);
+        }
+        if looks_like_secret_value(arg) {
+            return Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET);
+        }
+        // `--flag=value`, `-H=Authorization: ...`, or `ENV_VAR=value`
+        if let Some((lhs, rhs)) = arg.split_once('=') {
+            if is_header_flag(lhs) {
+                if header_line_has_secret(rhs) {
+                    return Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET);
+                }
+            } else {
+                let key = lhs.trim_start_matches('-');
+                if check_kv_pair(key, rhs) {
+                    return Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET);
+                }
+            }
+            if (rhs.starts_with("http://") || rhs.starts_with("https://"))
+                && validate_url_no_secrets(rhs).is_err()
+            {
+                return Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET);
+            }
+            i += 1;
+            continue;
+        }
+        // Two-arg form: `-H "Authorization: Bearer ..."`, `--api-key <val>`, etc.
+        if arg.starts_with('-') {
+            if let Some(next) = args.get(i + 1).map(|s| s.trim()) {
+                if is_header_flag(arg) && header_line_has_secret(next) {
+                    return Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET);
+                }
+                let flag_name = arg.trim_start_matches('-');
+                if !next.is_empty()
+                    && !next.starts_with('-')
+                    && !is_env_placeholder(next)
+                    && is_secret_key_name(flag_name)
+                {
+                    return Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET);
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn clean_args(args: Vec<String>) -> Result<Vec<String>, &'static str> {
+    if args.iter().any(|a| a.contains(' ')) {
+        return Err(robroz_contract::host_text::ARGS_INVALID);
+    }
+    validate_args_no_secrets(&args)?;
+    Ok(args)
+}
+
 fn clean_url(raw: &str) -> Result<String, &'static str> {
     let url = raw.trim();
     if url.is_empty() {
@@ -264,6 +558,7 @@ fn clean_url(raw: &str) -> Result<String, &'static str> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(robroz_contract::host_text::URL_NEEDS_HTTP);
     }
+    validate_url_no_secrets(url)?;
     Ok(url.to_string())
 }
 
@@ -515,10 +810,7 @@ fn build_create(body: CreateMcpServer) -> Result<Row, &'static str> {
     let (command, args, url) = match kind {
         TransportKind::Stdio => {
             let command = clean_command(body.command.as_deref().unwrap_or(""))?;
-            let args = body.args.unwrap_or_default();
-            if args.iter().any(|a| a.contains('\0')) {
-                return Err(robroz_contract::host_text::ARGS_INVALID);
-            }
+            let args = clean_args(body.args.unwrap_or_default())?;
             (Some(command), args, None)
         }
         TransportKind::Http => {
@@ -569,10 +861,7 @@ fn apply_patch(row: &mut Row, patch: UpdateMcpServer) -> Result<(), &'static str
         }
     }
     if let Some(args) = patch.args {
-        if args.iter().any(|a| a.contains('\0')) {
-            return Err(robroz_contract::host_text::ARGS_INVALID);
-        }
-        row.args = args;
+        row.args = clean_args(args)?;
     }
     if let Some(url) = patch.url {
         match url {
@@ -1648,5 +1937,220 @@ mod tests {
         }
         assert_eq!(pooled.0.stdio().spawn_count(), 1);
         crate::mcp_tools::McpRuntime::shutdown(&*pooled);
+    }
+
+    #[test]
+    fn url_secret_validator_rejects_secrets_and_allows_clean_urls() {
+        let bad = [
+            "https://mcp.example.com/sse?api_key=abc123",
+            "https://mcp.example.com/sse?token=my-secret",
+            "https://mcp.example.com/sse?accessToken=xyz",
+            "https://mcp.example.com/sse?key=rawkey",
+            "https://mcp.example.com/sse?x-api-key=abc",
+            "https://mcp.example.com/sse?password=hunter2",
+            "https://mcp.example.com/sse?client_secret=s123",
+            "https://mcp.example.com/sse?v=sk-proj-1234567890abcdef",
+            "https://mcp.example.com/ghp_1234567890abcdef/sse",
+            "https://mcp.example.com/sse#access_token=abc123",
+            "https://user:pass@mcp.example.com/mcp",
+            "https://tok@mcp.example.com/mcp",
+        ];
+        for url in bad {
+            assert_eq!(
+                super::clean_url(url),
+                Err(robroz_contract::host_text::MCP_URL_HAS_SECRET),
+                "expected reject for {url}"
+            );
+        }
+
+        let good = [
+            "https://mcp.example.com/mcp",
+            "http://127.0.0.1:8080/sse?version=2&mode=read",
+            "https://mcp.example.com/sse?author=alice&keyboard=us&primary=true",
+            "https://mcp.example.com/sse?api_key=",
+        ];
+        for url in good {
+            assert!(super::clean_url(url).is_ok(), "expected allow for {url}");
+        }
+    }
+
+    #[test]
+    fn args_secret_validator_rejects_secrets_and_allows_clean_args() {
+        let bad: &[&[&str]] = &[
+            &["--api-key=secret123"],
+            &["--api-key", "secret123"],
+            &["--token", "my-token"],
+            &["--access-token=tok"],
+            &["--password=hunter2"],
+            &["API_KEY=secret123"],
+            &["-e", "GITHUB_TOKEN=ghp_1234567890abcdef"],
+            &["-H", "Authorization: Bearer my-secret"],
+            &["--header=X-API-Key: my-secret"],
+            &["sk-proj-1234567890abcdef"],
+            &["ghp_1234567890abcdef"],
+            &["xoxb-1234567890-abcdef"],
+            &["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signaturepart"],
+            &[
+                "-y",
+                "mcp-remote",
+                "https://mcp.example.com/sse?api_key=abc",
+            ],
+            &["--url=https://user:pass@mcp.example.com/mcp"],
+        ];
+        for case in bad {
+            let args: Vec<String> = case.iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(
+                super::clean_args(args),
+                Err(robroz_contract::host_text::MCP_ARGS_HAVE_SECRET),
+                "expected reject for {case:?}"
+            );
+        }
+
+        let good: &[&[&str]] = &[
+            &[
+                "-y",
+                "@modelcontextprotocol/server-filesystem",
+                "/workspace",
+            ],
+            &["--port", "8080", "--host", "127.0.0.1"],
+            &["--api-key", "${API_KEY}"],
+            &["--token=$MCP_TOKEN"],
+            &["-H", "Authorization: Bearer ${TOKEN}"],
+            &["run", "-e", "API_KEY", "mcp-image:latest"],
+            &["--author", "alice", "--keyboard", "us"],
+            &["-y", "mcp-remote", "https://mcp.example.com/sse?version=2"],
+        ];
+        for case in good {
+            let args: Vec<String> = case.iter().map(|s| (*s).to_string()).collect();
+            assert!(
+                super::clean_args(args).is_ok(),
+                "expected allow for {case:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn create_and_patch_reject_secrets_in_url_and_args() {
+        let (_db, app) = app();
+
+        // POST http with secret in query -> 400 mcp_url_has_secret
+        let (status, body) = http(
+            &app,
+            json_req(
+                "POST",
+                "/api/mcp/servers",
+                json!({
+                    "name": "bad-http",
+                    "transport": "http",
+                    "url": "https://mcp.example.com/sse?api_key=leaked-key"
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "mcp_url_has_secret");
+        assert_eq!(
+            body["error"],
+            robroz_contract::host_text::MCP_URL_HAS_SECRET
+        );
+
+        // POST stdio with secret in args -> 400 mcp_args_have_secret
+        let (status, body) = http(
+            &app,
+            json_req(
+                "POST",
+                "/api/mcp/servers",
+                json!({
+                    "name": "bad-stdio",
+                    "transport": "stdio",
+                    "command": "npx",
+                    "args": ["-y", "my-mcp", "--api-key", "leaked-key"]
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "mcp_args_have_secret");
+        assert_eq!(
+            body["error"],
+            robroz_contract::host_text::MCP_ARGS_HAVE_SECRET
+        );
+
+        // Create clean http & stdio servers, then PATCH secrets into them -> 400, DB unchanged
+        let (status, http_srv) = http(
+            &app,
+            json_req(
+                "POST",
+                "/api/mcp/servers",
+                json!({
+                    "name": "clean-http",
+                    "transport": "http",
+                    "url": "https://mcp.example.com/mcp",
+                    "secrets": [{ "name": "Authorization", "in": "header", "key": "Bearer ok" }]
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{http_srv}");
+        let http_id = http_srv["id"].as_str().unwrap();
+
+        let (status, body) = http(
+            &app,
+            json_req(
+                "PATCH",
+                &format!("/api/mcp/servers/{http_id}"),
+                json!({ "url": "https://mcp.example.com/mcp?token=leaked" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "mcp_url_has_secret");
+
+        let (status, stdio_srv) = http(
+            &app,
+            json_req(
+                "POST",
+                "/api/mcp/servers",
+                json!({
+                    "name": "clean-stdio",
+                    "transport": "stdio",
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
+                    "secrets": [{ "name": "API_KEY", "in": "env", "key": "ok-secret" }]
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{stdio_srv}");
+        let stdio_id = stdio_srv["id"].as_str().unwrap();
+
+        let (status, body) = http(
+            &app,
+            json_req(
+                "PATCH",
+                &format!("/api/mcp/servers/{stdio_id}"),
+                json!({ "args": ["-y", "my-mcp", "--token=leaked"] }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "mcp_args_have_secret");
+
+        // Verify stored values stayed clean
+        let (status, list) = http(&app, get("/api/mcp/servers")).await;
+        assert_eq!(status, StatusCode::OK);
+        let servers = list["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 2);
+        let found_http = servers.iter().find(|s| s["id"] == http_id).unwrap();
+        assert_eq!(found_http["url"], "https://mcp.example.com/mcp");
+        let found_stdio = servers.iter().find(|s| s["id"] == stdio_id).unwrap();
+        assert_eq!(
+            found_stdio["args"],
+            json!([
+                "-y",
+                "@modelcontextprotocol/server-filesystem",
+                "/workspace"
+            ])
+        );
     }
 }
