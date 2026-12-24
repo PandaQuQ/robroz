@@ -33,6 +33,7 @@ mod groups;
 mod handoff;
 mod images;
 mod mcp;
+mod mcp_proposals;
 mod mcp_tools;
 mod memories;
 mod memory_retrieval;
@@ -51,6 +52,7 @@ mod sandbox;
 mod say;
 mod schedule;
 mod search;
+mod secret_requests;
 mod settings;
 mod skills;
 mod steps;
@@ -63,6 +65,7 @@ pub mod turns;
 mod unread;
 pub mod usage;
 mod users;
+mod voice;
 pub use users::CurrentUser;
 pub mod watchdog;
 
@@ -501,6 +504,36 @@ fn router_from(state: AppState) -> Router {
             get(images::get_image),
         )
         .route(
+            "/api/groups/{id}/secret-requests",
+            post(secret_requests::create).get(secret_requests::list),
+        )
+        .route(
+            "/api/secret-requests/{id}/submit",
+            post(secret_requests::submit),
+        )
+        .route(
+            "/api/secret-requests/{id}/cancel",
+            post(secret_requests::cancel),
+        )
+        .route(
+            "/api/groups/{id}/mcp-proposals",
+            post(mcp_proposals::create).get(mcp_proposals::list),
+        )
+        .route(
+            "/api/mcp-proposals/{id}/accept",
+            post(mcp_proposals::accept),
+        )
+        .route(
+            "/api/mcp-proposals/{id}/dismiss",
+            post(mcp_proposals::dismiss),
+        )
+        .route(
+            "/api/groups/{id}/voice/transcribe",
+            post(voice::transcribe).layer(axum::extract::DefaultBodyLimit::max(
+                voice::UPLOAD_BODY_LIMIT,
+            )),
+        )
+        .route(
             "/api/groups/{id}/handoffs/{handoff_id}/transcript",
             get(handoff::transcript_route),
         )
@@ -763,6 +796,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     groups::migrate(conn)?;
     threads::migrate(conn)?;
     images::migrate(conn)?;
+    secret_requests::migrate(conn)?;
+    mcp_proposals::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
     Ok(())
@@ -1630,6 +1665,8 @@ mod owner_tests;
 mod wave1_tests;
 #[cfg(test)]
 mod wave2_tests;
+#[cfg(test)]
+mod wave3_tests;
 
 #[cfg(test)]
 mod tests {
