@@ -438,18 +438,23 @@ protocols (version `1`):
    - `user -> host : submit_task(TaskRef)`
    - `host -> bro_a : dispatch(TaskRef)`
    - `bro_a -> host : {`
-     - `complete(Text). host -> user : deliver(Text). end`
+     - `complete(Text). host -> bro_b : skip_handoff(Unit). host -> user : deliver(Text). end`
      - `handoff(HandoffBrief). host -> bro_b : dispatch_handoff(HandoffBrief). bro_b -> host : complete(Text). host -> user : deliver(Text). end`
      `}`
-   - (For multi-hop handoffs, `host` enforces `max_steps` on the session
-     monitor.)
+   - `host -> bro_b : skip_handoff(Unit)` ensures `bro_b` merges both branches
+     from `host` via `[mrg-bra]` (`skip_handoff` vs `dispatch_handoff`) with no
+     `End`-vs-`Branch` conflict. (For multi-hop handoffs, `host` enforces
+     `max_steps` on the session monitor.)
 3. **`review_loop`** (roles: `user`, `host`, `bro`, `reviewer`):
    - `user -> host : submit_task(TaskRef)`
    - `host -> bro : dispatch(TaskRef)`
    - `mu rev. bro -> host : submit_draft(Text). host -> reviewer : review_request(Text). reviewer -> host : {`
-     - `approve(ReviewVerdict). host -> user : deliver(Text). end`
-     - `request_changes(ReviewVerdict). host -> bro : revise(ReviewVerdict). rev`
+     - `approve(ReviewVerdict). host -> bro : accepted(ReviewVerdict). host -> user : deliver(Text). end`
+     - `request_changes(ReviewVerdict). host -> bro : revise(ReviewVerdict). host -> user : revision_pending(ReviewVerdict). rev`
      `}`
+   - Both `bro` (`accepted` vs `revise`) and `user` (`deliver` vs
+     `revision_pending`) merge via `[mrg-bra]` on disjoint labels from `host`,
+     keeping `review_loop` 100% projectable across all four roles.
 
 ### 6.2 SQLite Persistence (`protocol_sessions` and `protocol_checkpoints`)
 
