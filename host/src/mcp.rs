@@ -936,6 +936,77 @@ pub(crate) async fn list_servers(State(state): State<AppState>) -> Response {
     }
 }
 
+/// Upsert a single secret slot on an existing MCP server (used by Wave 3 P2-1
+/// `POST /api/secret-requests/{id}/submit`). Returns `key_last4` on success;
+/// never returns or logs the secret value.
+pub(crate) fn upsert_server_secret(
+    conn: &Connection,
+    server_id: &str,
+    secret_name: &str,
+    value: &str,
+) -> rusqlite::Result<Result<Option<String>, (StatusCode, &'static str)>> {
+    let Some(mut row) = load_by_id(conn, server_id)? else {
+        return Ok(Err((StatusCode::NOT_FOUND, NOT_FOUND)));
+    };
+    let trimmed_name = secret_name.trim();
+    if trimmed_name.is_empty() {
+        return Ok(Err((
+            StatusCode::BAD_REQUEST,
+            robroz_contract::host_text::NEED_NAME,
+        )));
+    }
+    if let Some(existing) = row.secrets.iter_mut().find(|s| s.name == trimmed_name) {
+        existing.value = value.to_string();
+    } else {
+        let placement = if row.transport == "http" {
+            McpSecretIn::Header
+        } else {
+            McpSecretIn::Env
+        };
+        row.secrets.push(Secret {
+            name: trimmed_name.to_string(),
+            placement,
+            value: value.to_string(),
+        });
+    }
+    row.updated_at = now_rfc3339();
+    update_row(conn, &row)?;
+    Ok(Ok(last4(value)))
+}
+
+/// Create an MCP server from an accepted in-chat proposal (Wave 3 P2-1).
+/// Reuses `build_create` (`#235` secret validation + transport/URL checks) and
+/// marks stdio commands approved only when `approve_stdio_command` is true.
+pub(crate) fn create_server_from_proposal(
+    conn: &Connection,
+    body: CreateMcpServer,
+    approve_stdio_command: bool,
+    attach_group_id: Option<&str>,
+) -> rusqlite::Result<Result<McpServer, (StatusCode, &'static str)>> {
+    let mut row = match build_create(body) {
+        Ok(row) => row,
+        Err(msg) => return Ok(Err((StatusCode::BAD_REQUEST, msg))),
+    };
+    if row.transport == "stdio" && approve_stdio_command {
+        row.command_fingerprint = current_fingerprint(row.command.as_deref(), &row.args);
+        row.command_approved_at = Some(now_rfc3339());
+    }
+    match insert_row(conn, &row) {
+        Ok(()) => {}
+        Err(err) if is_unique_violation(&err) => {
+            return Ok(Err((StatusCode::CONFLICT, NAME_TAKEN)));
+        }
+        Err(err) => return Err(err),
+    }
+    if let Some(group_id) = attach_group_id {
+        conn.execute(
+            "INSERT OR IGNORE INTO group_mcp (group_id, server_id, created_at) VALUES (?1, ?2, ?3)",
+            params![group_id, row.id, now_rfc3339()],
+        )?;
+    }
+    Ok(Ok(row.public()))
+}
+
 pub(crate) async fn create_server(
     State(state): State<AppState>,
     body: Result<axum::Json<CreateMcpServer>, JsonRejection>,
