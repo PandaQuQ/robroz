@@ -77,6 +77,7 @@ const FTS: &str = "
 /// The search index is built from existing messages once, when it is created.
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE groups ADD COLUMN created_by TEXT", []);
+    let _ = conn.execute("ALTER TABLE groups ADD COLUMN leader_bot_id TEXT", []);
     conn.execute_batch(REAPS)?;
     conn.execute_batch(TOMBSTONES)?;
     let had_index: bool = conn.query_row(
@@ -579,3 +580,90 @@ pub(crate) async fn search_group(
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SetGroupLeader {
+    pub(crate) leader_bot_id: Option<String>,
+}
+
+/// `PATCH /api/groups/{id}/leader` — set or clear `groups.leader_bot_id`.
+pub(crate) async fn set_group_leader(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<SetGroupLeader>,
+) -> Response {
+    let leader_bot_id = body
+        .leader_bot_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let conn = lock_db(&state);
+    let result = (|| -> rusqlite::Result<Result<crate::group_projection::GroupProtocolStatusView, Response>> {
+        let Some(g) = group_row(&conn, &id)? else {
+            return Ok(Err(not_found()));
+        };
+        if let Err(msg) = may_manage(&conn, &g, &user)? {
+            return Ok(Err(error_response(StatusCode::FORBIDDEN, msg)));
+        }
+        if let Some(ref bot_id) = leader_bot_id {
+            let is_member: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memberships WHERE group_id = ?1 AND bot_id = ?2)",
+                params![id, bot_id],
+                |r| r.get(0),
+            )?;
+            if !is_member {
+                return Ok(Err(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "leader_bot_id must be a member of this group",
+                )));
+            }
+        }
+        crate::group_projection::GroupProjectionStore::set_leader_bot_id(
+            &conn,
+            &id,
+            leader_bot_id.as_deref(),
+        )?;
+        let view =
+            crate::group_projection::GroupProjectionStore::load_protocol_status_view(&conn, &id)?;
+        Ok(Ok(view))
+    })();
+    drop(conn);
+    match result {
+        Ok(Ok(view)) => (StatusCode::OK, Json(view)).into_response(),
+        Ok(Err(resp)) => resp,
+        Err(err) => db_error(err),
+    }
+}
+
+/// `GET /api/groups/{id}/protocol-status` — shared participant read-receipt snapshot.
+pub(crate) async fn get_group_protocol_status(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let conn = lock_db(&state);
+    let result = (|| -> rusqlite::Result<Result<crate::group_projection::GroupProtocolStatusView, Response>> {
+        let Some(g) = group_row(&conn, &id)? else {
+            return Ok(Err(not_found()));
+        };
+        if !can_see(&conn, &id, &g, &user)? {
+            return Ok(Err(error_response(
+                StatusCode::FORBIDDEN,
+                NOT_GROUP_MEMBER,
+            )));
+        }
+        let view =
+            crate::group_projection::GroupProjectionStore::load_protocol_status_view(&conn, &id)?;
+        Ok(Ok(view))
+    })();
+    drop(conn);
+    match result {
+        Ok(Ok(view)) => (StatusCode::OK, Json(view)).into_response(),
+        Ok(Err(resp)) => resp,
+        Err(err) => db_error(err),
+    }
+}

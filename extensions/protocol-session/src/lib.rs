@@ -525,3 +525,8 @@ mod bridge {
 pub use bridge::{
     DispatchedTurn, ExternalWaitRecord, ProtocolRuntime, RuntimeError, SqliteHostAdapter,
 };
+
+#[cfg(feature = "protocol-session")]
+pub mod group_adapter;
+#[cfg(feature = "protocol-session")]
+pub use group_adapter::{GroupAdapterError, GroupRoutingRuntime, SqliteGroupHostAdapter};
