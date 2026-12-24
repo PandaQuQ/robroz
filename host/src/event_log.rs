@@ -36,6 +36,7 @@ pub(crate) const TRACKED_TABLES: &[&str] = &[
     "approvals",
     "memories",
     "skills",
+    "queued_messages",
     "handoffs",
 ];
 
@@ -75,6 +76,9 @@ fn trigger_body(table: &str) -> String {
     };
     match table {
         "messages" | "deliveries" | "choices" => log("NEW.group_id", "NEW.id"),
+        // The queue card (#227). Cards behind it get their own row when
+        // their `position` changes (`crate::queue` touches them).
+        "queued_messages" => log("NEW.group_id", "'queue:' || NEW.message_id"),
         // The status card, and the hand-off card (#228) that follows this
         // task's state.
         "tasks" => format!(

@@ -385,10 +385,15 @@ async fn a_message_that_names_nobody_makes_exactly_one_task_for_the_picked_bro()
         vec!["b-ada", "b-bob", "b-cara"]
     );
 
-    // A second message makes one more task, still one per message.
+    // A second message while Bob is still busy waits in his queue (#227):
+    // no task and no round until it leaves the queue.
     let again = h.say(&g, "再加一条").await;
-    assert!(again["task"].is_object());
-    assert_eq!(h.turns(&g), 2);
+    assert!(again["task"].is_null(), "{again}");
+    assert_eq!(
+        again["queueId"],
+        format!("queue:{}", again["message"]["id"].as_str().unwrap())
+    );
+    assert_eq!((h.tasks(&g), h.turns(&g)), (1, 1));
 }
 
 #[tokio::test]
@@ -412,10 +417,11 @@ async fn deleting_a_group_drops_its_single_responder_rounds_and_tasks() {
         "other groups are untouched"
     );
 
-    // A later message in another group still picks one bro.
+    // A later message in another group still picks one bro; that bro is
+    // busy there, so the line waits in its queue.
     let again = h.say(&other, "再来一条").await;
-    assert!(again["task"].is_object(), "{again}");
-    assert_eq!(h.turns(&other), 2);
+    assert!(again["queueId"].is_string(), "{again}");
+    assert_eq!(h.turns(&other), 1);
 }
 
 #[tokio::test]
@@ -430,7 +436,7 @@ async fn a_group_with_one_bro_goes_to_it_without_asking_a_model() {
 }
 
 #[tokio::test]
-async fn a_bro_with_an_open_task_gets_the_follow_up_without_asking_a_model() {
+async fn a_busy_bro_gets_the_line_in_its_queue_and_append_joins_its_task() {
     let model = Scripted::answering("b-cara");
     let h = harness(true, Some(&model));
     let g = h.group(&THREE).await;
@@ -443,18 +449,33 @@ async fn a_bro_with_an_open_task_gets_the_follow_up_without_asking_a_model() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{task}");
 
+    // Rule 1 still picks Bob without a model call; he is busy, so the
+    // line waits in his queue instead of joining his task (#227).
     let said = h.say(&g, "再加上上周的数据").await;
-    assert_eq!(said["task"]["assigneeBotId"], "b-bob", "{said}");
-    assert_eq!(said["appendedToTaskId"], task["id"], "joins the open task");
+    assert!(said["task"].is_null(), "{said}");
+    assert!(said.get("appendedToTaskId").is_none(), "{said}");
+    assert!(said["queueId"].is_string(), "{said}");
     assert_eq!(model.calls(), 0);
     assert_eq!(h.tasks(&g), 1, "no new task");
-    assert_eq!(
-        h.n(
-            "SELECT COUNT(*) FROM follow_ups WHERE task_id = ?1",
-            task["id"].as_str().unwrap()
-        ),
-        1
-    );
+    let task_id = task["id"].as_str().unwrap();
+    let follow_ups = "SELECT COUNT(*) FROM follow_ups WHERE task_id = ?1";
+    assert_eq!(h.n(follow_ups, task_id), 0);
+
+    // "Append" on his card: the line joins that task, still no model call.
+    let (status, said) = h
+        .call(
+            "POST",
+            &format!("/api/groups/{g}/say"),
+            Some(json!({ "body": "再加上上周的数据", "appendToTaskId": task_id })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{said}");
+    assert_eq!(said["task"]["assigneeBotId"], "b-bob", "{said}");
+    assert_eq!(said["appendedToTaskId"], task_id, "joins the open task");
+    assert!(said.get("queueId").is_none(), "{said}");
+    assert_eq!(model.calls(), 0);
+    assert_eq!(h.tasks(&g), 1, "no new task");
+    assert_eq!(h.n(follow_ups, task_id), 1);
 }
 
 #[tokio::test]
