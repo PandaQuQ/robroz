@@ -156,6 +156,10 @@ pub(crate) async fn say(
             created_at: now.clone(),
             author_user_id: Some(user.0.clone()),
             author_name: crate::users::load(&tx, &user.0)?.map(|(name, _)| name),
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         };
         tx.execute(
             "INSERT INTO messages (id, group_id, kind, body, created_at, author_user_id)

@@ -1001,6 +1001,10 @@ async fn post_message(
             created_at,
             author_user_id: Some(user.0.clone()),
             author_name: author.map(|(name, _)| name),
+            thread_root_id: None,
+            thread_reply_count: None,
+            thread_last_reply_at: None,
+            images: None,
         }))
     })();
     drop(conn);
@@ -1374,6 +1378,10 @@ fn group_cards(
                     created_at,
                     author_user_id: row.get(4)?,
                     author_name: row.get(5)?,
+                    thread_root_id: None,
+                    thread_reply_count: None,
+                    thread_last_reply_at: None,
+                    images: None,
                 },
             })
         })?;
