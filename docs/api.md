@@ -1119,7 +1119,7 @@ When a model is configured, the host adds two memory blocks to the system prompt
 1. **`About the user:`** (unchanged) the personal profile library: `scope` `user`, `status=kept`, not forgotten. It has its own budget of 1,000 characters of stored `text` (Unicode scalar values, as for `memory_too_long`; the header and the `[kind]` prefixes are not counted), so a library within its budget is always injected in full and never competes with the bro's 4,000-character block. Only older databases can be over it: then the newest entries are kept and older whole entries are left out.
 2. **`You remember:`** the bro's own memories (`scope` `bot:<assignee>`), then the `shared` ones, each `status=kept` and not forgotten, newest `updatedAt` first within each part. One budget of 4,000 characters for the whole block, header included. Lines are added in that order and the block stops at the first entry that does not fit, so a later (older or `shared`) entry never takes the place of one before it, and no line is cut (`prompt_section`).
 
-Both blocks have one line per item `[kind] text`. A bro never gets another bro's memories.
+Both blocks have one line per item `[kind] text`. A bro never gets another bro's memories. When `You remember:` exceeds 4,000 characters, planned retrieval (default local SQLite FTS5, optional vector/hybrid via `ROBROZ_MEMORY_RETRIEVAL`; see [memory-and-skills.md](memory-and-skills.md) and [configuration.md](configuration.md#memory-retrieval)) selects relevant entries within the 4,000-character budget without changing `/api/memories` wire types.
 
 ---
 

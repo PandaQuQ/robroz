@@ -56,10 +56,25 @@ Your skills:
 | 记忆 | 先 `scope` 为 `bot:<执行者>`，再 `shared`；都要 `status=kept`，没忘掉 | 两部分各自 `updatedAt` 从新到旧 | 整段 4000 个字符，两部分共用；碰到第一条放不下的就停 | `memories::kept_for`、`shared_kept`、`prompt_sections` |
 | 技能 | 同上，并且**已在该群启用** | `updatedAt` 从新到旧 | 整段 8000 个字符 | `skills::kept_for`、`prompt_section` |
 
-- 超过上限时整条丢掉最旧的，不截半条。
+- 超过上限时不截半条；个人资料库和技能段仍按从新到旧丢掉最旧的整条。
+- `You remember:` 整段不超过 4000 字符时，按原顺序全量注入；**超过 4000 字符时启用按任务相关度检索**（见下节「超 4000 字符检索」）。
 - 一条都没有时不加这一段；没有记忆时技能段直接接在开场白后面。
 - `pending`、`rejected` 和忘掉的都不进去。
 - 没接模型时（没设 `ROBROZ_MODEL_KEY`）不拼，也不影响回显。
+
+### 超 4000 字符检索（v0.4 规划，默认本地 FTS5，向量可选）
+
+当执行任务的 bro 名下记忆（`bot:<执行者>` + `shared`，`status=kept` 且未忘掉）拼出 `You remember:` 超过 4000 字符时，宿主机用当前任务 prompt 做检索，在 4000 字符预算内优先塞进最相关的整条记忆（个人资料库 `About the user:` 的 1000 字符独立预算不变，始终全量前置）：
+
+- **检索范围**：仅限该 bro 自己的 `bot:<执行者>` 与 `shared` 的 `kept` 未忘掉条目，绝不跨 bro 检索。
+- **默认模式 `fts5`（本地免费，默认开启）**：
+  - 使用 SQLite FTS5 虚拟表（`memories_fts`，随记忆新增/修改/软删/审批状态变更同步），以当前任务 prompt 为查询按 BM25 相关度排序（同分时 `bot:<执行者>` 优先于 `shared`，再按 `updatedAt` 从新到旧）。
+  - 按排序依次装入 4000 字符预算，装不下的单条跳过、绝不截半条；若命中条数未填满预算（或无命中），再按 `updatedAt` 从新到旧（先 `bot:<执行者>` 后 `shared`）补齐剩余未选中的条目。
+- **可选模式 `vector` / `hybrid`（默认关闭）**：
+  - 通过环境变量 `ROBROZ_MEMORY_RETRIEVAL` 显式开启（见 [configuration.md](configuration.md#memory-retrieval)），调用 OpenAI 兼容的 `{baseUrl}/embeddings` 接口生成向量并缓存于 SQLite（按 `(memory_id, updated_at, model)` 键控，修改记忆自动失效）。
+  - `vector` 按余弦相似度排序；`hybrid` 用 RRF（Reciprocal Rank Fusion）合并 FTS5 与向量排序。
+- **强制降级**：`vector` / `hybrid` 未配齐、嵌入接口报错或超时（默认 `ROBROZ_MEMORY_EMBED_TIMEOUT_MS=5000`）时，**绝不阻塞或失败当前任务**；宿主机记录脱敏告警日志并自动退回本地 `fts5`（无命中再退回最新优先）。
+- **契约影响**：只改宿主机侧 prompt 选取逻辑与环境变量配置，`/api/memories` 与 `robroz-contract` 现有字段零破坏。
 
 ## bro 怎么提议
 
