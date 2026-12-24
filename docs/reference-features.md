@@ -650,3 +650,16 @@ MonkeyAI 没有群聊、没有多个 agent 协作，也没有记忆页面。
 
 - MonkeyAI 是 AGPL-3.0：源码、素材、逐行翻译都不能用。
 - 旧版的深色和终端风格不照搬。
+
+## v0.4.4 排期追踪（2026-12-24 拍板）
+
+Wave 1（P0-1 / P0-2 / P0-3）与 P1-3 前置合并进 `contract-v0.4.4`（类型见 `crates/robroz-contract/src/v04.rs`，接口规范见 `docs/api.md#v044-additions`）；Wave 2/3 排后续迭代。
+
+| 编号 | 功能 | 对应契约 / 接口 | 状态 |
+| --- | --- | --- | --- |
+| P0-1 | 按会话隔离记忆（Per-Conversation Memory） | `MemoryScope::Conversation`（`conv:<groupId>`） | `contract-v0.4.4` 契约已定义，待后端/客户端实现 |
+| P0-2 | 技能可执行脚本（Skill Scripts） | `Skill.scripts?`、`GET/PUT/DELETE /api/skills/{id}/scripts/{name}`（只读挂载 + SHA-256 + 走 Auto-review 审批链） | `contract-v0.4.4` 契约已定义，待后端/客户端实现 |
+| P0-3 | 跨会话任务总览与深链接（Cross-Session Tasks & Deep Link） | `GET /api/tasks`、`CrossSessionTask`、`robroz://task/{taskId}` | `contract-v0.4.4` 契约已定义，待后端/客户端实现 |
+| P1-3 | 群成员 / 群主 / 协议水位面板（People & Protocol Status） | 复用 `#266` `GET /api/groups/{id}/protocol-status` 与 `PATCH /api/groups/{id}/leader`（零新后端接口），契约类型已提升至 `robroz-contract` | 后端已在 `#266` 落地，客户端可直接消费 |
+| Wave 2 | P1-1 群聊话题分支（Threads）、P1-2 图片分组附件 | `contract-v0.4.5`（后续迭代） | 排队中 |
+| Wave 3 | P2-1 聊天气泡内凭据与自定义 MCP 卡片、P2-2 移动端语音输入与紧凑审批卡 | `contract-v0.4.6`（后续迭代） | 排队中 |

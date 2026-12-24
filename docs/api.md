@@ -1603,3 +1603,48 @@ At most `RECORDED_STEPS_PER_TASK_MAX` (200) steps are kept per task.
 
 - `GET /api/tasks/{id}/steps`: 200 `{"taskId","botId","steps":[RecordedStep],"truncated"}`. 404 `task_not_found`.
 - `POST /api/tasks/{id}/skill` body `{"slug","title","scope"?,"seqs"?,"note"?}`: `scope` as in `POST /api/skills` (default: the bro that ran the task); `seqs` picks steps by `seq` (default: every step with `ok` true); `note` is a line put before the steps. 201 `Skill`, `kept` at once like `POST /api/skills`, with two new optional fields: `sourceTaskId` and `steps`. `instruction` stays plain text and is what the model sees, and a skill saved from steps is plain text only: v0.3 has no script skills (`Skill::instruction_from_steps`: the note, then one numbered line per step, cut at a line end to fit `SKILL_INSTRUCTION_MAX`), so skill injection and the skills routes are unchanged. 400 `bad_slug`, 400 `bad_step_selection`, 404 `task_not_found`, 409 `slug_taken`, 409 `no_recorded_steps`.
+
+## v0.4.4 additions
+
+Additive contract types live in `crates/robroz-contract/src/v04.rs` (re-exported from `robroz_contract`). All existing fields and JSON payloads remain unchanged when the new optional fields are absent.
+
+### Per-conversation memory (P0-1)
+
+`MemoryScope` adds `Conversation(String)` with wire prefix `conv:` (`conv:<groupId>`), covering both direct messages and group rooms.
+
+- `POST /api/memories`, `GET /api/memories?scope=conv:<groupId>`, and memory proposal flows accept `scope: "conv:<groupId>"`.
+- `MemoryScope::parse` requires a non-empty `<groupId>` with no whitespace; older clients that do not know `conv:` continue to decode it as `MemoryScope::Other("conv:<groupId>")` without error.
+- **Isolation invariant.** Conversation memories are strictly scoped to `<groupId>`: they are injected only when a bro runs inside `<groupId>`, never leak into other conversations, and do not count against the user profile budget. Callers may read or write `conv:<groupId>` memories only for groups/DMs they belong to (`403` / `404` otherwise).
+
+### Skill scripts (P0-2)
+
+A `Skill` may attach read-only executable helper scripts (up to `SKILL_SCRIPTS_PER_SKILL_MAX` = 16 scripts per skill, each up to `SKILL_SCRIPT_MAX_BYTES` = 64 KiB).
+
+- `Skill` gains optional `scripts?: SkillScriptMeta[]` (`{"name","runtime","sha256","sizeBytes","updatedAt"}`). Omitted when a skill has no scripts so existing JSON is unchanged.
+- `name` must pass `validate_skill_script_name`: 1..=64 ASCII `[a-zA-Z0-9._-]`, no path separators, no leading dot, and no `..`.
+- `runtime` is `"sh" | "python" | "node"` (decoded via `SkillScriptRuntime::from_wire` for forward compatibility).
+- `GET /api/skills/{id}/scripts`: 200 `SkillScripts` (`{"scripts":[SkillScriptMeta]}`), ordered by `name` ascending.
+- `GET /api/skills/{id}/scripts/{name}`: 200 `SkillScript` (`SkillScriptMeta` flattened + `"content"`). 404 when skill or script does not exist.
+- `PUT /api/skills/{id}/scripts/{name}` body `UpsertSkillScript` (`{"runtime","content"}`): creates or updates the script and recomputes lowercase hex `sha256` and `sizeBytes`. 200 `SkillScript`. 400 on invalid name/runtime/oversize content; 409 when exceeding `SKILL_SCRIPTS_PER_SKILL_MAX`.
+- `DELETE /api/skills/{id}/scripts/{name}`: 204 No Content (or 404 if absent).
+- **Security invariant.** Skill scripts are mounted read-only into the runner workspace with SHA-256 verification before execution, and **never bypass Auto-review approval**: invoking a script goes through the normal tool/command approval chain.
+
+### Cross-session task list & deep links (P0-3)
+
+- `GET /api/tasks?status=running,blocked,queued&limit=50[&cursor=...]`: lists tasks across all conversations the caller can access, newest `updatedAt` first.
+  - `status`: optional comma-separated subset of `queued`, `running`, `blocked`, `done`, `failed`, `canceled` (default: all active states `queued,running,blocked`).
+  - `limit`: optional integer, default `CROSS_SESSION_TASKS_DEFAULT_LIMIT` (50), capped at `CROSS_SESSION_TASKS_MAX_LIMIT` (200).
+  - 200 `CrossSessionTasks`: `{"tasks":[CrossSessionTask],"nextCursor"?}`.
+  - `CrossSessionTask`: `{"id","groupId","groupName","isDm","assigneeBotId","assigneeBotName","prompt","state","createdAt","updatedAt","deepLink"}`.
+  - **Access isolation.** Only tasks belonging to groups/DMs the authenticated caller is a member of are returned.
+- **Deep link format.** `robroz://task/{taskId}` (`TASK_DEEP_LINK_PREFIX`, helpers `task_deep_link` / `parse_task_deep_link`). Clients opening a `robroz://task/{taskId}` URI resolve the task's `groupId` and navigate directly to that conversation and task card (showing a safe error banner if the caller lacks access or the task no longer exists).
+
+### Group people & protocol status client consumption (P1-3)
+
+Zero new backend endpoints; clients consume the `#266` endpoints directly using the promoted `robroz-contract` types (`GroupProtocolStatus`, `ParticipantStatusEntry`, `SetGroupLeader`):
+
+- `GET /api/groups/{id}/protocol-status`: 200 `GroupProtocolStatus` `{"groupId","leaderBotId","headSeq","participants":[{"role","state","readSeq","headSeq","unreadCount","lastTurnSeq"?}],"compact"}`.
+  - Members list renders each bro with a leader badge when `botId == leaderBotId`, its live `state` (`idle` / `running` / `waiting`), and its watermark `readSeq / headSeq` (`unreadCount` badge when `> 0`).
+  - Refresh on panel open, on SSE group activity/status events (debounced), and after leader changes.
+- `PATCH /api/groups/{id}/leader` body `SetGroupLeader` (`{"leaderBotId": "<botId>" | null}`): sets or clears the group leader and returns the updated 200 `GroupProtocolStatus`.
+  - Only the group creator or an admin may switch the leader (non-creators see the leader indicator read-only; host enforces `403` on unauthorized `PATCH`, `400` when `leaderBotId` is not a member of the group).
