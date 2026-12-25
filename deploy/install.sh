@@ -42,7 +42,7 @@ RUNNER_IMAGE="ghcr.io/pandaquq/robroz-runner"
 # The release workflow refuses to publish a v* tag if this pin, or the tags in
 # deploy/compose.host.yml, do not match the tag. Bump both in a PR, merge to
 # main, then tag. The workflow never pushes to main.
-DEFAULT_VERSION="v0.2.0"
+DEFAULT_VERSION="v0.3.0"
 SOCKET="/var/run/docker.sock"
 DOCKER_SOCK_DOCS="https://github.com/PandaQuQ/robroz/blob/main/docs/docker-host.md#security-dockersock-is-root-on-this-machine"
 
