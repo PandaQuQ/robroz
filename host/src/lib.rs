@@ -47,6 +47,7 @@ pub mod recorded_steps;
 pub mod responder;
 pub mod review;
 mod router;
+mod routine_proposals;
 mod routines;
 mod sandbox;
 mod say;
@@ -61,6 +62,7 @@ mod text;
 mod threads;
 mod timeouts;
 mod tools;
+mod triggers;
 pub mod turns;
 mod unread;
 pub mod usage;
@@ -329,7 +331,7 @@ impl Host {
     }
 
     pub fn router(&self) -> Router {
-        let router = router_from(AppState {
+        let state = AppState {
             db: self.db.clone(),
             control_root: self.control_root.clone(),
             volumes_root: self.volumes_root.clone(),
@@ -340,15 +342,22 @@ impl Host {
             selector: self.selector.clone(),
             stream: self.stream,
             open_streams: self.open_streams.clone(),
-        })
-        .layer(axum::middleware::from_fn(users::identify));
-        auth::require_token_with_config(
+        };
+        let router = router_from(state.clone()).layer(axum::middleware::from_fn(users::identify));
+        let authed = auth::require_token_with_config(
             router,
             self.token.clone(),
             auth::AuthRateLimiter::default(),
             self.trusted_proxies.clone(),
-        )
-        .layer(axum::middleware::from_fn(error_code::add_error_code))
+        );
+        // External webhook entry: authenticated solely by HMAC-SHA256 signature (no user token).
+        let hooks = Router::new()
+            .route("/api/hooks/{triggerId}", post(triggers::webhook_entry))
+            .layer(axum::extract::DefaultBodyLimit::disable())
+            .with_state(state);
+        authed
+            .merge(hooks)
+            .layer(axum::middleware::from_fn(error_code::add_error_code))
     }
 
     /// One pass over queued and running tasks. The binary calls this in a loop on
@@ -544,6 +553,7 @@ fn router_from(state: AppState) -> Router {
         .route("/api/usage/csv", get(usage::get_usage_csv))
         .route("/api/groups/{id}/stream", get(stream::stream_events))
         .route("/api/tasks/{id}/resume", post(resume_task))
+        .route("/api/tasks/{id}/rerun", post(rerun_task))
         .route("/api/tasks/{id}/steps", get(recorded_steps::get_task_steps))
         .route(
             "/api/sessions/{id}/protocol",
@@ -561,6 +571,29 @@ fn router_from(state: AppState) -> Router {
         .route("/api/schedules", post(create_schedule))
         .route("/api/groups/{id}/schedules", get(routines::list_schedules))
         .route("/api/schedules/{id}", patch(routines::update_schedule))
+        .route("/api/schedules/{id}/runs", get(routines::list_runs))
+        .route("/api/schedules/{id}/run", post(routines::run_now))
+        .route(
+            "/api/groups/{id}/routine-proposals",
+            post(routine_proposals::create).get(routine_proposals::list),
+        )
+        .route(
+            "/api/routine-proposals/{id}",
+            patch(routine_proposals::edit),
+        )
+        .route(
+            "/api/routine-proposals/{id}/accept",
+            post(routine_proposals::accept),
+        )
+        .route(
+            "/api/routine-proposals/{id}/dismiss",
+            post(routine_proposals::dismiss),
+        )
+        .route("/api/triggers", post(triggers::create).get(triggers::list))
+        .route(
+            "/api/triggers/{id}",
+            patch(triggers::patch).delete(triggers::delete),
+        )
         .route("/api/groups/{id}/choices", post(choices::create_choice))
         .route("/api/choices/{id}/answer", post(choices::answer_choice))
         .route(
@@ -798,6 +831,15 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     images::migrate(conn)?;
     secret_requests::migrate(conn)?;
     mcp_proposals::migrate(conn)?;
+    // Wave 4 (contract-v0.4.7): manual rerun counter, schedule run history,
+    // editable routine proposals, triggers & webhook deliveries.
+    let _ = conn.execute(
+        "ALTER TABLE tasks ADD COLUMN rerun_count INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    routines::migrate(conn)?;
+    routine_proposals::migrate(conn)?;
+    triggers::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
     Ok(())
@@ -1216,6 +1258,82 @@ async fn resume_task(
     (
         StatusCode::OK,
         Json(serde_json::json!({ "id": task_id, "state": "queued" })),
+    )
+        .into_response()
+}
+
+/// `POST /api/tasks/{id}/rerun`: manually re-queue an interrupted task that is
+/// `running` with `containerUp == false`. Any other state returns
+/// `409 task_not_rerunnable`.
+async fn rerun_task(
+    State(state): State<AppState>,
+    AxumPath(task_id): AxumPath<String>,
+) -> Response {
+    let conn = lock_db(&state);
+    let found = conn.query_row(
+        "SELECT state, container_up, COALESCE(rerun_count, 0) FROM tasks WHERE id = ?1",
+        [&task_id],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        },
+    );
+    let (state_str, container_up_int, rerun_count) = match found {
+        Ok(row) => row,
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                robroz_contract::host_text::TASK_NOT_FOUND,
+            );
+        }
+        Err(err) => return db_error(err),
+    };
+
+    let Some(task_state) = TaskState::parse(&state_str) else {
+        return error_response(
+            StatusCode::CONFLICT,
+            robroz_contract::host_text::TASK_NOT_RERUNNABLE,
+        );
+    };
+    if !robroz_contract::is_task_rerunnable(task_state, container_up_int != 0) {
+        return error_response(
+            StatusCode::CONFLICT,
+            robroz_contract::host_text::TASK_NOT_RERUNNABLE,
+        );
+    }
+
+    let next_count = (rerun_count.max(0) as u32).saturating_add(1);
+    let updated_at = now_rfc3339();
+    let changed = match conn.execute(
+        "UPDATE tasks
+         SET state = 'queued', container_up = 0, updated_at = ?1,
+             failure = NULL, failure_data = NULL, progress = NULL,
+             rerun_count = ?2
+         WHERE id = ?3 AND state = 'running' AND container_up = 0",
+        params![updated_at, next_count as i64, task_id],
+    ) {
+        Ok(n) => n,
+        Err(err) => return db_error(err),
+    };
+    drop(conn);
+
+    if changed == 0 {
+        return error_response(
+            StatusCode::CONFLICT,
+            robroz_contract::host_text::TASK_NOT_RERUNNABLE,
+        );
+    }
+
+    (
+        StatusCode::ACCEPTED,
+        Json(robroz_contract::RerunTaskResponse {
+            task_id,
+            state: TaskState::Queued,
+            rerun_count: next_count,
+        }),
     )
         .into_response()
 }
@@ -1667,6 +1785,8 @@ mod wave1_tests;
 mod wave2_tests;
 #[cfg(test)]
 mod wave3_tests;
+#[cfg(test)]
+mod wave4_tests;
 
 #[cfg(test)]
 mod tests {

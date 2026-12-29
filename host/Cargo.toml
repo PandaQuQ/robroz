@@ -23,6 +23,10 @@ futures-util = { version = "0.3", default-features = false }
 robroz-runner = { path = "../runner" }
 robroz-model = { path = "../crates/robroz-model" }
 robroz-mcp = { path = "../crates/robroz-mcp" }
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+chrono-tz = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
