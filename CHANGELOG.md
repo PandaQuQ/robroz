@@ -7,9 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - Wave 5 contract (**contract change, tagged `contract-v0.4.8`**; additive): channel / room settings (`GET` / `PATCH /api/groups/{id}/settings`, `GroupSettings`: shared `instructions`, relative `workdir` checked by `validate_relative_workdir`, `replyPolicy` `leader_first` / `mention_only` / `auto_route`), draft cards for external sends (`POST` / `GET /api/groups/{id}/drafts`, `PATCH /api/drafts/{id}` with `revision`, `POST /api/drafts/{id}/send` and `/discard`, bro-owner only; 409 `draft_stale` and `draft_already_finalized`), and per-bot runtime isolation (`GET` / `PATCH /api/bros/{id}/runtime`, `group_shared` / `per_bot`). Existing group fields and per-group directory semantics, `Schedule`, `POST /api/schedules`, resume semantics and the four task states are unchanged. See [docs/api.md](docs/api.md#v048-additions).
+
+- Host implementation of the Wave 5 contract ([#282](https://github.com/PandaQuQ/robroz/pull/282), [#283](https://github.com/PandaQuQ/robroz/pull/283)). Draft `send` marks the card `sent` atomically before the external send runs, so concurrent or repeated calls send exactly once, and a failed send is reported to the group and not retried. `per_bot` runtime isolation applies only to tasks started after the change.
+
+### Known issues
+
+- `chrono` is unmaintained (RUSTSEC-2026-0543). There is no patched release; tracked in [#105](https://github.com/PandaQuQ/robroz/issues/105).
+- 403 `not_group_creator` on `PATCH /api/groups/{id}/settings` is covered by unit tests only; an end-to-end check needs a per-user token endpoint, planned for Wave 6.
 
 ## [0.4.0] - 2026-12-29
 
