@@ -140,6 +140,7 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
     (host_text::NOT_ADMIN, "not_admin"),
     (host_text::USER_NOT_FOUND, "user_not_found"),
     (host_text::TOKEN_NOT_FOUND, "token_not_found"),
+    (host_text::USER_NAME_TAKEN, "user_name_taken"),
     (host_text::BRO_NOT_FOUND, "bro_not_found"),
     (host_text::UNKNOWN_BRO, "unknown_bro"),
     (host_text::TASK_NOT_FOUND, "task_not_found"),

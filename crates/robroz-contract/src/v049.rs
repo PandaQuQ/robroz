@@ -15,6 +15,9 @@
 //! Nothing here changes an existing type or endpoint. The env token and
 //! loopback without a token keep working exactly as before and still act as
 //! the bootstrap admin.
+//!
+//! Per-user tokens require an env token to be set. With no env token, every
+//! request is the bootstrap admin and per-user tokens are not honoured.
 
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +58,10 @@ pub struct User {
 /// `POST /api/users` body. Admin only.
 ///
 /// `name` is required, trimmed, non-empty (else `400 need_text`) and at most
-/// [`USER_NAME_MAX_CHARS`] characters (else `400 name_too_long`).
+/// [`USER_NAME_MAX_CHARS`] characters (else `400 name_too_long`). The trimmed
+/// name must not exactly match the name of an existing user (else
+/// `409 user_name_taken`, checked after authentication, authorization and
+/// body validation).
 /// `role` defaults to `member`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -256,5 +262,39 @@ mod tests {
         assert!(json.contains(r#""label":null"#));
         assert!(json.contains(r#""revokedAt":"2026-12-29T04:00:00Z""#));
         assert_eq!(serde_json::from_str::<UserToken>(&json).unwrap(), t);
+    }
+
+    #[test]
+    fn duplicate_user_name_maps_to_user_name_taken() {
+        use crate::error_codes::{code_for_message, ERROR_CODES};
+        use crate::host_text;
+
+        assert_eq!(
+            code_for_message(host_text::USER_NAME_TAKEN),
+            Some("user_name_taken")
+        );
+        assert!(ERROR_CODES.contains(&(host_text::USER_NAME_TAKEN, "user_name_taken")));
+        assert!(
+            host_text::HOST_UI_STRINGS.contains(&("USER_NAME_TAKEN", host_text::USER_NAME_TAKEN))
+        );
+        assert_eq!(
+            ERROR_CODES
+                .iter()
+                .filter(|(_, c)| *c == "user_name_taken")
+                .count(),
+            1
+        );
+
+        let error = serde_json::json!({
+            "error": host_text::USER_NAME_TAKEN,
+            "code": "user_name_taken"
+        });
+        let json = serde_json::to_string(&error).unwrap();
+        let back: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, error);
+        assert_eq!(
+            code_for_message(back["error"].as_str().unwrap()),
+            back["code"].as_str()
+        );
     }
 }
