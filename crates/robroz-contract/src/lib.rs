@@ -20,6 +20,8 @@ pub mod v045;
 pub use v045::*;
 pub mod v046;
 pub use v046::*;
+pub mod v047;
+pub use v047::*;
 
 pub use card_codes::{ApprovalReasonCode, ProgressCode, ProgressData, ProgressParams};
 pub use codes::{

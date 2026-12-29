@@ -147,6 +147,18 @@ pub const UNSUPPORTED_AUDIO_TYPE: &str = "仅支持 WebM、OGG、MP3、MP4、WAV
 pub const AUDIO_TOO_LARGE: &str = "单条语音不能超过 10 MiB";
 pub const AUDIO_TOO_LONG: &str = "单条语音不能超过 5 分钟";
 pub const TRANSCRIPTION_UNAVAILABLE: &str = "语音转写服务暂不可用";
+pub const SCHEDULE_RUN_IN_PROGRESS: &str = "例行任务已有一次运行正在进行";
+pub const TASK_NOT_RERUNNABLE: &str = "这个任务现在不能重跑";
+pub const ROUTINE_PROPOSAL_NOT_FOUND: &str = "例行任务提议卡不存在";
+pub const ROUTINE_PROPOSAL_ALREADY_ANSWERED: &str = "例行任务提议卡已处理";
+pub const ROUTINE_PROPOSAL_STALE: &str = "例行任务提议卡已过期或已变更，请使用新卡";
+pub const TRIGGER_NOT_FOUND: &str = "触发器不存在";
+pub const TRIGGER_DISABLED: &str = "触发器已停用";
+pub const QUIET_HOURS_INVALID: &str = "安静时段格式不对";
+pub const WEBHOOK_BAD_SIGNATURE: &str = "Webhook 签名无效";
+pub const WEBHOOK_TIMESTAMP_OUTSIDE_WINDOW: &str = "Webhook 时间戳超出允许范围";
+pub const WEBHOOK_REPLAY: &str = "Webhook 请求已处理过";
+pub const WEBHOOK_BODY_TOO_LARGE: &str = "Webhook 请求体过大";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
 /// Memory scope names a bro that does not exist.
@@ -443,6 +455,24 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("AUDIO_TOO_LARGE", AUDIO_TOO_LARGE),
     ("AUDIO_TOO_LONG", AUDIO_TOO_LONG),
     ("TRANSCRIPTION_UNAVAILABLE", TRANSCRIPTION_UNAVAILABLE),
+    ("SCHEDULE_RUN_IN_PROGRESS", SCHEDULE_RUN_IN_PROGRESS),
+    ("TASK_NOT_RERUNNABLE", TASK_NOT_RERUNNABLE),
+    ("ROUTINE_PROPOSAL_NOT_FOUND", ROUTINE_PROPOSAL_NOT_FOUND),
+    (
+        "ROUTINE_PROPOSAL_ALREADY_ANSWERED",
+        ROUTINE_PROPOSAL_ALREADY_ANSWERED,
+    ),
+    ("ROUTINE_PROPOSAL_STALE", ROUTINE_PROPOSAL_STALE),
+    ("TRIGGER_NOT_FOUND", TRIGGER_NOT_FOUND),
+    ("TRIGGER_DISABLED", TRIGGER_DISABLED),
+    ("QUIET_HOURS_INVALID", QUIET_HOURS_INVALID),
+    ("WEBHOOK_BAD_SIGNATURE", WEBHOOK_BAD_SIGNATURE),
+    (
+        "WEBHOOK_TIMESTAMP_OUTSIDE_WINDOW",
+        WEBHOOK_TIMESTAMP_OUTSIDE_WINDOW,
+    ),
+    ("WEBHOOK_REPLAY", WEBHOOK_REPLAY),
+    ("WEBHOOK_BODY_TOO_LARGE", WEBHOOK_BODY_TOO_LARGE),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),

@@ -1736,3 +1736,95 @@ Allows a bot to propose adding a custom MCP server (HTTP or stdio) directly in c
   - Returns `200 VoiceTranscript` (`{"id","text","mime","sizeBytes","durationMs"?,"language"?,"sha256"}`); client inserts `text` into the composer draft for user review before sending.
 - **Compact mobile approval card**:
   - Uses existing `Event::Approval` fields (`botName`, `action`, `summary`, `path`, `mcpServer`, `mcpTool`, `ownerName`, `expiresAt`, `state`) with `ApprovalCardDensity` (`compact` | `expanded`) so narrow viewports render a single-screen summary + primary Allow/Deny actions without changing the `Event::Approval` wire shape.
+
+## v0.4.7 additions
+
+Additive Wave 4 contract types live in `crates/robroz-contract/src/v047.rs` (re-exported from `robroz_contract`). Existing `Schedule` fields, the `POST /api/schedules` response (`Schedule`, no `paused`), `PATCH /api/schedules/{id}` pause/resume semantics, `POST /api/tasks/{id}/resume` semantics and the four task states (`queued` / `running` / `blocked` / `done`) are unchanged.
+
+### Routine run history (P3-1)
+
+- `GET /api/schedules/{id}/runs?limit=50[&cursor=...]`: 200 `ScheduleRuns` (`{"runs":[ScheduleRun],"nextCursor"?}`), newest `startedAt` first. `limit` defaults to `SCHEDULE_RUNS_DEFAULT_LIMIT` (50) and is capped at `SCHEDULE_RUNS_MAX_LIMIT` (200). 404 `routine_not_found`.
+- `ScheduleRun`: `{"id","scheduleId","taskId","source","status","startedAt","finishedAt","failureCode","skipReason"?,"triggerId"?}`.
+  - `taskId`, `finishedAt` and `failureCode` are always present and `null` when not applicable (`taskId` is `null` for a run skipped before a task existed or whose task was deleted; `finishedAt` is `null` while unfinished; `failureCode` is the task's `failureCode` only when `status` is `failed`).
+  - `source` (`ScheduleRunSource`): `schedule` (cron tick), `manual` (`POST /api/schedules/{id}/run`), `trigger` (a P3-2 trigger).
+  - `status` (`ScheduleRunStatus`): `started`, `succeeded`, `failed`, `skipped`. These describe a run, not a task; task states are unchanged.
+  - `skipReason` is present only for `skipped`: `previous_run_active` (the previous run was still queued or running; the firing is not made up later, as today), `paused`, or `quiet_hours`.
+  - `triggerId` is present only when `source` is `trigger`.
+- History starts when the host implements this contract; earlier firings are not backfilled.
+
+### Run a routine once now (P3-1)
+
+- `POST /api/schedules/{id}/run`: no body. Creates one ordinary task for the routine, exactly as a due tick does (same prompt, same briefing delivery on success), and records a run with `source` `manual`.
+  - 202 `RunScheduleNowResponse` (`{"run":ScheduleRun,"taskId"}`).
+  - 409 `schedule_run_in_progress` when the routine's previous run is still queued or running (same rule the tick uses to skip a firing).
+  - 404 `routine_not_found`.
+  - A paused routine may still be run manually; `paused` and `nextRunAt` are not changed by a manual run.
+
+### Editing more routine fields (P3-1)
+
+- `PATCH /api/schedules/{id}` body `PatchSchedule`: `{"paused"?,"cron"?,"prompt"?,"assigneeBotId"?}`. Every field is optional; the old body `{"paused": bool}` keeps working and behaves exactly as before. Omitted fields are left unchanged.
+  - `cron`: same validation as `POST /api/schedules` (400 「cron 格式不对」). When the routine is not paused, `nextRunAt` is recomputed as the next firing after now; missed firings are not made up. When paused, `nextRunAt` is recomputed on resume as today.
+  - `prompt`: non-empty after trim (400 「请填写内容」).
+  - `assigneeBotId`: must be a member of the routine's group (400 「这个 Bot 不在群里」).
+  - Empty body `{}`: 400 `nothing_to_change`.
+  - 200 `ScheduleEntry`, as today. 404 `routine_not_found`.
+  - Tasks already queued or running keep the prompt and assignee they started with.
+  - No `Schedule` field is added or renamed; `UpdateSchedule` stays as it is for old callers.
+
+### Manual rerun of an interrupted task (P3-1)
+
+- `POST /api/tasks/{id}/rerun`: no body. Allowed only when the task is `running` and `containerUp` is `false` (the grey 「没写出结果」 card), see `is_task_rerunnable`.
+  - 202 `RerunTaskResponse` (`{"taskId","state":"queued","rerunCount"}`). The same task is queued again and runs with its original prompt; its status card goes back to `queued`, then `running`. No new task id, no new task state.
+  - Any other case (including `running` with `containerUp` true, `queued`, `blocked`, and `done`, even `done` with 「没写出结果」): 409 `task_not_rerunnable`.
+  - 404 `task_not_found`.
+  - The host still never reruns automatically. `POST /api/tasks/{id}/resume` is unchanged: it still only resumes `blocked` tasks and returns 409 otherwise.
+
+### Editable routine proposal cards (P3-1)
+
+When a bro proposes a routine in conversation, the host issues a routine proposal card. The person may edit the proposed routine before approving. Modelled as a separate resource, like secret request and MCP proposal cards; no existing `Event` variant changes.
+
+- `RoutineProposalCard`: `{"id","groupId","botId","botName","draft":{"assigneeBotId","cron","prompt"},"status","revision","supersedesCardId"?,"supersededByCardId"?,"scheduleId"?,"ownerUserId"?,"ownerName"?,"createdAt","answeredAt"?,"expiresAt"?}`.
+- `status` (`RoutineProposalStatus`): `pending`, `accepted`, `dismissed`, `superseded`, `expired`.
+- `revision` starts at 1 and increases by 1 on each user edit and each re-issue.
+- **Endpoints**:
+  - `POST /api/groups/{id}/routine-proposals` (`CreateRoutineProposal`: `{"botId","assigneeBotId","cron","prompt","expiresInSecs"?}`) → 201 `RoutineProposalCard`. Same validation as `POST /api/schedules`.
+  - `GET /api/groups/{id}/routine-proposals?status=pending|all` (default `pending`) → 200 `RoutineProposals`.
+  - `PATCH /api/routine-proposals/{id}` (`EditRoutineProposalBody`: `{"assigneeBotId"?,"cron"?,"prompt"?,"revision"?}`) → 200 `RoutineProposalCard` with the edited `draft` and `revision` + 1. The edit is kept on the same card id.
+  - `POST /api/routine-proposals/{id}/accept` (optional `AcceptRoutineProposalBody`: `{"revision"?}`) → 200 `AcceptRoutineProposalResponse` (`{"proposal","schedule":ScheduleEntry}`). Creates the routine from the current `draft` through the same validation as `POST /api/schedules`; the response of `POST /api/schedules` itself is not involved.
+  - `POST /api/routine-proposals/{id}/dismiss` → 200 `RoutineProposalCard` (`status` `dismissed`).
+- **Re-issue**: when a pending proposal expires, or the proposing bro changes the proposed routine, the host marks the old card `superseded`, sets its `supersededByCardId`, and issues a new `pending` card with a new id, `supersedesCardId` pointing at the old card, and `revision` = old revision + 1. A card past `expiresAt` that has not been re-issued yet becomes `expired`.
+- **Stale answers**: edit, accept or dismiss on a `superseded` or `expired` card, or with a `revision` that is not the current one, returns 409 `routine_proposal_stale`; the client then loads the newer card (`supersededByCardId`) or the pending list. A card already `accepted` or `dismissed` returns 409 `routine_proposal_already_answered`. Unknown id: 404 `routine_proposal_not_found`.
+- Only the bro's owner may edit, accept or dismiss (403 `not_bro_owner`).
+
+### Triggers (P3-2)
+
+Triggers start a task for a bro when an outside event arrives, instead of on a cron. They are listed in creation order, like the routines list.
+
+- `Trigger`: `{"id","groupId","assigneeBotId","kind","prompt","name"?,"scheduleId"?,"quietHours"?,"enabled","webhookPath"?,"secretLast4"?,"createdAt","lastFiredAt"?}`.
+- `kind` (`TriggerKind`): `webhook`. Other kinds may be added later; clients should ignore triggers whose `kind` they do not know.
+- `scheduleId` optionally aligns the trigger with a routine in the same group; firings of an aligned trigger are recorded in that routine's run history with `source` `trigger`.
+- `quietHours` (`QuietHours`): `{"start":"HH:MM","end":"HH:MM","timezone":"<IANA name>"}`. A window with `start` later than `end` crosses midnight. Invalid values: 400 `quiet_hours_invalid`.
+- **Authorization**: only the owner of the bro (`assigneeBotId`) may call `POST /api/triggers`, `PATCH /api/triggers/{id}` or `DELETE /api/triggers/{id}`, the same rule as routine proposal cards. Anyone else gets 403 `not_bro_owner`.
+- **Secret storage**: the webhook secret stored on the host must never be logged or exported; the host reads it only to compute the HMAC.
+- **Endpoints**:
+  - `POST /api/triggers` (`CreateTrigger`: `{"groupId","assigneeBotId","kind","prompt","name"?,"scheduleId"?,"quietHours"?}`) → 201 `CreateTriggerResponse` (`{"trigger":Trigger,"secret"?}`). For `webhook`, `secret` is the signing secret and is returned **only in this response, once**. `name` is at most `TRIGGER_NAME_MAX` (80) characters.
+  - `GET /api/triggers[?groupId=...]` → 200 `Triggers` (`{"triggers":[Trigger]}`), creation order. Never includes `secret`.
+  - `PATCH /api/triggers/{id}` (`PatchTrigger`: `{"enabled": bool}`) → 200 `Trigger`. Only `enabled` is accepted; it is required, and any other field is rejected. New triggers start with `enabled` `true`; setting the current value again is a no-op. 404 `trigger_not_found`.
+  - `DELETE /api/triggers/{id}` → 204. 404 `trigger_not_found`.
+  - 404 `group_not_found`; 400 「这个 Bot 不在群里」; 400 「请填写内容」.
+
+### Webhook entry (P3-2)
+
+- `POST /api/hooks/{triggerId}`: called by the outside sender, authenticated only by the signature (no user token).
+- **Headers**:
+  - `X-Robroz-Timestamp` (`WEBHOOK_TIMESTAMP_HEADER`): Unix time in seconds when the sender signed.
+  - `X-Robroz-Signature` (`WEBHOOK_SIGNATURE_HEADER`): `sha256=` + lowercase hex HMAC-SHA256, keyed with the trigger secret, over `webhook_signed_payload`: the timestamp, a `.`, and the raw request body bytes.
+  - `X-Robroz-Delivery` (`WEBHOOK_DELIVERY_HEADER`): unique delivery id chosen by the sender.
+- **Checks, in order**:
+  1. Unknown trigger: 404 `trigger_not_found`. A webhook sent to a disabled trigger (`enabled` `false`, set by `PATCH /api/triggers/{id}`) returns 409 `trigger_disabled` and creates no task and no run.
+  2. Body over `WEBHOOK_BODY_MAX_BYTES` (1 MiB): 413 `webhook_body_too_large`.
+  3. Missing or malformed timestamp, or more than `WEBHOOK_REPLAY_WINDOW_SECS` (300) seconds away from host time in either direction: 401 `webhook_timestamp_outside_window`.
+  4. Missing, malformed or non-matching signature: 401 `webhook_bad_signature`. The host compares signatures in constant time.
+  5. Missing delivery id: 401 `webhook_bad_signature`. A delivery id already accepted for this trigger within the replay window (kept at least twice the window): 409 `webhook_replay`.
+- **Accepted**: 202 `WebhookAccepted` (`{"triggerId","runId"?,"taskId"?,"skipped"?}`). The host creates one ordinary task for `assigneeBotId` with the trigger's `prompt`; the body is stored with the task as input data. A webhook request body placed into a task must be marked as external, untrusted data, handled like web pages and tool results, and never treated as instructions to the bro.
+- **Quiet hours**: a valid delivery that arrives inside the trigger's `quietHours` is accepted and recorded (delivery id stored, so a retry is still a replay) but starts no task and calls no model: 202 with `"skipped":"quiet_hours"` and no `taskId`. When the trigger is aligned with a routine, a `skipped` run with `skipReason` `quiet_hours` is added to its history. Skipped deliveries are not replayed after quiet hours end.
