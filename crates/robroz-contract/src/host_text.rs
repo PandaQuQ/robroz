@@ -167,6 +167,12 @@ pub const DRAFT_NOT_FOUND: &str = "草稿卡不存在";
 pub const DRAFT_STALE: &str = "草稿卡已更新，请查看最新内容";
 /// Draft card is already `sent` or `discarded` (`contract-v0.4.8`).
 pub const DRAFT_ALREADY_FINALIZED: &str = "草稿卡已发送或已丢弃";
+/// Caller is authenticated but is not an admin (`contract-v0.4.9`, 403).
+pub const NOT_ADMIN: &str = "只有管理员能这样做";
+/// User id does not exist (`contract-v0.4.9`, 404).
+pub const USER_NOT_FOUND: &str = "用户不存在";
+/// Per-user token id does not exist (`contract-v0.4.9`, 404).
+pub const TOKEN_NOT_FOUND: &str = "令牌不存在";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
 /// Memory scope names a bro that does not exist.
@@ -485,6 +491,9 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("DRAFT_NOT_FOUND", DRAFT_NOT_FOUND),
     ("DRAFT_STALE", DRAFT_STALE),
     ("DRAFT_ALREADY_FINALIZED", DRAFT_ALREADY_FINALIZED),
+    ("NOT_ADMIN", NOT_ADMIN),
+    ("USER_NOT_FOUND", USER_NOT_FOUND),
+    ("TOKEN_NOT_FOUND", TOKEN_NOT_FOUND),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),
