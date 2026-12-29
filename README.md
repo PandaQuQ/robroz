@@ -123,17 +123,15 @@ Most files under `docs/` are in English. `docs/architecture.md`, `docs/memory-an
 
 ## Status
 
-The latest release is [v0.4.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0), a pre-release using `contract-v0.4.7`; see [CHANGELOG.md](CHANGELOG.md). It ships the host as a Linux x86_64 tarball and the `robroz-host` and `robroz-runner` images on GHCR. The desktop and mobile clients are released from [robroz-client](https://github.com/PandaQuQ/robroz-client); [robroz-client v0.4.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.4.0) is available and is built against `contract-v0.4.7`. `main` is the development branch after v0.4.0.
+The latest release is [v0.5.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.5.0), a pre-release using `contract-v0.4.8`; see [CHANGELOG.md](CHANGELOG.md). It ships the host as a Linux x86_64 tarball and the `robroz-host` and `robroz-runner` images on GHCR. The desktop and mobile clients are released from [robroz-client](https://github.com/PandaQuQ/robroz-client); [robroz-client v0.5.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.5.0) is built against `contract-v0.4.8`. `main` is the development branch after v0.5.0.
 
-In v0.4.0:
+In v0.5.0:
 
-- Routine run history, running a routine once immediately, and editing routines through `PATCH /api/schedules/{id}` (`contract-v0.4.7`; [#276](https://github.com/PandaQuQ/robroz/pull/276), [#279](https://github.com/PandaQuQ/robroz/pull/279)).
-- Manual rerun of a running task whose container is down ([#279](https://github.com/PandaQuQ/robroz/pull/279)).
-- Editable routine proposal cards with revisions; a re-issued proposal supersedes the previous card ([#279](https://github.com/PandaQuQ/robroz/pull/279)).
-- Webhook triggers with HMAC-SHA256 signatures, replay protection and quiet hours ([#279](https://github.com/PandaQuQ/robroz/pull/279)).
-- Dependency updates for RustSec advisories affecting `url` and `serde_json`, and replacements for yanked `pin-project-lite` and `serde` versions ([#277](https://github.com/PandaQuQ/robroz/pull/277), [#278](https://github.com/PandaQuQ/robroz/pull/278)).
+- Channel / room settings: shared instructions, a relative working directory and a reply policy per group (`contract-v0.4.8`; [#282](https://github.com/PandaQuQ/robroz/pull/282), [#283](https://github.com/PandaQuQ/robroz/pull/283)).
+- Draft cards for external sends: the bro owner edits, sends or discards a draft; a draft is sent exactly once and a failed send is not retried ([#283](https://github.com/PandaQuQ/robroz/pull/283)).
+- Per-bot runtime isolation (`group_shared` or `per_bot`), applied to tasks started after the change ([#283](https://github.com/PandaQuQ/robroz/pull/283)).
 
-See the [v0.4.0 release notes](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0) for security changes and upgrade notes.
+See the [v0.5.0 release notes](https://github.com/PandaQuQ/robroz/releases/tag/v0.5.0) for known issues and upgrade notes.
 
 ## Architecture
 

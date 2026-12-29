@@ -123,17 +123,15 @@ cargo run -p robroz-host
 
 ## 状态
 
-最新的发布是 [v0.4.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0)，预发布版本，使用 `contract-v0.4.7`，见 [CHANGELOG.md](CHANGELOG.md)。它发布 host：一个 Linux x86_64 压缩包，以及 GHCR 上的 `robroz-host` 和 `robroz-runner` 镜像。桌面和手机客户端从 [robroz-client](https://github.com/PandaQuQ/robroz-client) 发布；[robroz-client v0.4.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.4.0) 已发布，基于 `contract-v0.4.7` 构建。`main` 是 v0.4.0 之后的开发分支。
+最新的发布是 [v0.5.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.5.0)，预发布版本，使用 `contract-v0.4.8`，见 [CHANGELOG.md](CHANGELOG.md)。它发布 host：一个 Linux x86_64 压缩包，以及 GHCR 上的 `robroz-host` 和 `robroz-runner` 镜像。桌面和手机客户端从 [robroz-client](https://github.com/PandaQuQ/robroz-client) 发布；[robroz-client v0.5.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.5.0) 基于 `contract-v0.4.8` 构建。`main` 是 v0.5.0 之后的开发分支。
 
-v0.4.0 包括：
+v0.5.0 包括：
 
-- 例行任务运行历史、立即运行一次例行任务，以及通过 `PATCH /api/schedules/{id}` 编辑例行任务（`contract-v0.4.7`；[#276](https://github.com/PandaQuQ/robroz/pull/276)、[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
-- 手动重跑处于运行状态但容器已停止的任务（[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
-- 可编辑、带修订版本的例行任务提案卡；重新发出的提案会取代旧卡（[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
-- 支持 HMAC-SHA256 签名、防重放和静默时段的 webhook 触发器（[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
-- 更新依赖，修复 `url` 和 `serde_json` 的 RustSec 安全公告，并替换已撤回的 `pin-project-lite` 和 `serde` 版本（[#277](https://github.com/PandaQuQ/robroz/pull/277)、[#278](https://github.com/PandaQuQ/robroz/pull/278)）。
+- 频道 / 房间设置：每个群可设共用说明、相对工作目录和应答规则（`contract-v0.4.8`；[#282](https://github.com/PandaQuQ/robroz/pull/282)、[#283](https://github.com/PandaQuQ/robroz/pull/283)）。
+- 对外发送的草稿卡：bro 主人可编辑、发送或丢弃草稿；草稿只发送一次，发送失败不会自动重试（[#283](https://github.com/PandaQuQ/robroz/pull/283)）。
+- 按 bot 隔离运行环境（`group_shared` 或 `per_bot`），只对切换后新启动的任务生效（[#283](https://github.com/PandaQuQ/robroz/pull/283)）。
 
-安全变更和升级说明见 [v0.4.0 发布说明](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0)。
+已知问题和升级说明见 [v0.5.0 发布说明](https://github.com/PandaQuQ/robroz/releases/tag/v0.5.0)。
 
 ## 架构
 
