@@ -159,6 +159,14 @@ pub const WEBHOOK_BAD_SIGNATURE: &str = "Webhook 签名无效";
 pub const WEBHOOK_TIMESTAMP_OUTSIDE_WINDOW: &str = "Webhook 时间戳超出允许范围";
 pub const WEBHOOK_REPLAY: &str = "Webhook 请求已处理过";
 pub const WEBHOOK_BODY_TOO_LARGE: &str = "Webhook 请求体过大";
+/// Group settings `workdir` is not a safe relative path (`contract-v0.4.8`).
+pub const GROUP_WORKDIR_INVALID: &str = "工作目录必须是群工作区内的相对路径";
+/// Draft card id does not exist (`contract-v0.4.8`).
+pub const DRAFT_NOT_FOUND: &str = "草稿卡不存在";
+/// Draft edit or answer carries an outdated `revision` (`contract-v0.4.8`).
+pub const DRAFT_STALE: &str = "草稿卡已更新，请查看最新内容";
+/// Draft card is already `sent` or `discarded` (`contract-v0.4.8`).
+pub const DRAFT_ALREADY_FINALIZED: &str = "草稿卡已发送或已丢弃";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
 /// Memory scope names a bro that does not exist.
@@ -473,6 +481,10 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ),
     ("WEBHOOK_REPLAY", WEBHOOK_REPLAY),
     ("WEBHOOK_BODY_TOO_LARGE", WEBHOOK_BODY_TOO_LARGE),
+    ("GROUP_WORKDIR_INVALID", GROUP_WORKDIR_INVALID),
+    ("DRAFT_NOT_FOUND", DRAFT_NOT_FOUND),
+    ("DRAFT_STALE", DRAFT_STALE),
+    ("DRAFT_ALREADY_FINALIZED", DRAFT_ALREADY_FINALIZED),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),

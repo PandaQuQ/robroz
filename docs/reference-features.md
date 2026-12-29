@@ -651,7 +651,7 @@ MonkeyAI 没有群聊、没有多个 agent 协作，也没有记忆页面。
 - MonkeyAI 是 AGPL-3.0：源码、素材、逐行翻译都不能用。
 - 旧版的深色和终端风格不照搬。
 
-## v0.4.4–v0.4.7 排期追踪（2026-12-29 更新）
+## v0.4.4–v0.4.8 排期追踪（2026-12-29 更新）
 
 Wave 1–4 已全部完成：Wave 1（P0-1 / P0-2 / P0-3 与 P1-3）对应 `contract-v0.4.4`，Wave 2（P1-1 / P1-2）对应 `contract-v0.4.5`，Wave 3（P2-1 / P2-2）对应 `contract-v0.4.6`，Wave 4（P3-1 / P3-2）对应 `contract-v0.4.7`。类型分别见 `crates/robroz-contract/src/v04.rs`（v0.4.4）与 `v045.rs`–`v047.rs`，接口规范见 `docs/api.md` 的 `v0.4.4 additions`–`v0.4.7 additions` 章节。
 
@@ -665,3 +665,4 @@ Wave 1–4 已全部完成：Wave 1（P0-1 / P0-2 / P0-3 与 P1-3）对应 `cont
 | P1-2 | 图片分组附件（Grouped Image Attachments） | `ImageAttachment`、`POST/GET /api/groups/{id}/attachments/images`、`Say.imageIds` / `Message.images`（单条最多 9 张、单张 ≤ 10 MiB） | 已完成（`robroz#271` `bbca2f71` + `robroz-client#57` `fbb295f4`） |
 | Wave 3 | P2-1 聊天气泡内凭据与自定义 MCP 卡片、P2-2 移动端语音输入与紧凑审批卡 | `contract-v0.4.6`（`crates/robroz-contract/src/v046.rs` + `docs/api.md#v046-additions`） | 已完成（`robroz#273` `25770700` + `robroz-client#58` `a8a107a1`） |
 | Wave 4 | P3-1 例行任务运行历史 / 立刻跑一次 / 编辑、人工重跑中断任务、可编辑例行任务提议卡；P3-2 触发器与 Webhook | `contract-v0.4.7`（`crates/robroz-contract/src/v047.rs` + `docs/api.md#v047-additions`） | 已完成（`robroz#279` `56a91cbc` + `robroz-client#60` `eca582e1`） |
+| Wave 5 | P4-1 频道 / 房间组织（频道设置）、P4-2 草稿卡、P4-3 按 bot 独立运行处 | `contract-v0.4.8`（`crates/robroz-contract/src/v048.rs` + `docs/api.md#v048-additions`） | 契约已定义，待后端/客户端实现 |
