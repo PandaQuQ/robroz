@@ -12,14 +12,14 @@
 //! - Webhook request bodies placed into tasks are explicitly marked as external,
 //!   untrusted input data (never instructions to the bro).
 
-use std::path::PathBuf;
-
 use axum::body::{to_bytes, Body};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
-use chrono::{DateTime, Duration, Timelike, Utc};
+use chrono::{DateTime, Timelike, Utc};
+use chrono_tz::Tz;
+use hmac::{Hmac, Mac};
 use robroz_contract::{
     host_text, webhook_signed_payload, CreateTrigger, CreateTriggerResponse, PatchTrigger,
     QuietHours, ScheduleRunSource, ScheduleRunStatus, Trigger, TriggerKind, Triggers,
@@ -29,6 +29,8 @@ use robroz_contract::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::extract::{Json, Path as AxumPath};
@@ -175,137 +177,11 @@ fn parse_hhmm(s: &str) -> Option<u32> {
     Some(h * 60 + m)
 }
 
-fn validate_iana_name(tz: &str) -> bool {
-    if tz.is_empty() || tz.len() > 128 || tz.starts_with('/') || tz.contains("..") {
-        return false;
-    }
-    tz.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+'))
-}
-
-struct TzifData {
-    transitions: Vec<i64>,
-    type_indices: Vec<u8>,
-    ut_offsets: Vec<i32>,
-}
-
-impl TzifData {
-    fn offset_at(&self, unix_ts: i64) -> i32 {
-        if self.ut_offsets.is_empty() {
-            return 0;
-        }
-        if self.transitions.is_empty() {
-            return self.ut_offsets[0];
-        }
-        let idx = match self.transitions.binary_search(&unix_ts) {
-            Ok(i) => i,
-            Err(0) => return self.ut_offsets[0],
-            Err(i) => i - 1,
-        };
-        let type_idx = self.type_indices.get(idx).copied().unwrap_or(0) as usize;
-        self.ut_offsets.get(type_idx).copied().unwrap_or(0)
-    }
-}
-
-fn read_be_u32(data: &[u8], off: usize) -> Option<u32> {
-    let slice: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
-    Some(u32::from_be_bytes(slice))
-}
-
-fn read_be_i32(data: &[u8], off: usize) -> Option<i32> {
-    let slice: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
-    Some(i32::from_be_bytes(slice))
-}
-
-fn read_be_i64(data: &[u8], off: usize) -> Option<i64> {
-    let slice: [u8; 8] = data.get(off..off + 8)?.try_into().ok()?;
-    Some(i64::from_be_bytes(slice))
-}
-
-fn parse_tzif_block(data: &[u8], start: usize, wide: bool) -> Option<(TzifData, usize)> {
-    if data.get(start..start + 4)? != b"TZif" {
-        return None;
-    }
-    let isutcnt = read_be_u32(data, start + 20)? as usize;
-    let isstdcnt = read_be_u32(data, start + 24)? as usize;
-    let leapcnt = read_be_u32(data, start + 28)? as usize;
-    let timecnt = read_be_u32(data, start + 32)? as usize;
-    let typecnt = read_be_u32(data, start + 36)? as usize;
-    let charcnt = read_be_u32(data, start + 40)? as usize;
-    if typecnt == 0 {
-        return None;
-    }
-
-    let mut pos = start + 44;
-    let time_size = if wide { 8 } else { 4 };
-    let mut transitions = Vec::with_capacity(timecnt);
-    for _ in 0..timecnt {
-        let ts = if wide {
-            read_be_i64(data, pos)?
-        } else {
-            i64::from(read_be_i32(data, pos)?)
-        };
-        transitions.push(ts);
-        pos += time_size;
-    }
-
-    let type_indices = data.get(pos..pos + timecnt)?.to_vec();
-    pos += timecnt;
-
-    let mut ut_offsets = Vec::with_capacity(typecnt);
-    for _ in 0..typecnt {
-        let utoff = read_be_i32(data, pos)?;
-        ut_offsets.push(utoff);
-        pos += 6;
-    }
-
-    let leap_size = if wide { 12 } else { 8 };
-    pos = pos
-        .checked_add(charcnt)?
-        .checked_add(leapcnt.checked_mul(leap_size)?)?
-        .checked_add(isstdcnt)?
-        .checked_add(isutcnt)?;
-    if pos > data.len() {
-        return None;
-    }
-
-    Some((
-        TzifData {
-            transitions,
-            type_indices,
-            ut_offsets,
-        },
-        pos,
-    ))
-}
-
-fn load_tzif(tz: &str) -> Option<TzifData> {
-    if !validate_iana_name(tz) {
-        return None;
-    }
-    if matches!(tz, "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT") {
-        return Some(TzifData {
-            transitions: Vec::new(),
-            type_indices: Vec::new(),
-            ut_offsets: vec![0],
-        });
-    }
-    let root = std::env::var_os("TZDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/usr/share/zoneinfo"));
-    let path = root.join(tz);
-    let data = std::fs::read(path).ok()?;
-    if data.len() < 44 || &data[0..4] != b"TZif" {
-        return None;
-    }
-    let version = data[4];
-    let (v1, next_pos) = parse_tzif_block(&data, 0, false)?;
-    if matches!(version, b'2'..=b'4') {
-        if let Some((v2, _)) = parse_tzif_block(&data, next_pos, true) {
-            return Some(v2);
-        }
-    }
-    Some(v1)
+/// Parses an IANA time zone name with `chrono-tz`, whose zone database is
+/// compiled into the binary, so this works in the runtime image without
+/// `tzdata` installed.
+fn parse_timezone(tz: &str) -> Option<Tz> {
+    tz.parse::<Tz>().ok()
 }
 
 pub(crate) fn validate_quiet_hours(qh: &QuietHours) -> Result<(), &'static str> {
@@ -314,28 +190,37 @@ pub(crate) fn validate_quiet_hours(qh: &QuietHours) -> Result<(), &'static str> 
     if start == end {
         return Err(host_text::QUIET_HOURS_INVALID);
     }
-    let tz = qh.timezone.trim();
-    if load_tzif(tz).is_none() {
+    if parse_timezone(qh.timezone.trim()).is_none() {
         return Err(host_text::QUIET_HOURS_INVALID);
     }
     Ok(())
 }
 
-pub(crate) fn is_in_quiet_hours(qh: &QuietHours, now: DateTime<Utc>) -> bool {
-    let Some(start) = parse_hhmm(qh.start.trim()) else {
-        return false;
+/// Whether `now` falls inside the quiet window, evaluated on the local wall
+/// clock of the window's time zone (DST-aware through `chrono-tz`).
+///
+/// Fails closed: quiet hours are validated when the trigger is created, so a
+/// stored window that cannot be read back (bad `HH:MM`, `start == end`, or an
+/// unresolvable time zone) is treated as quiet. The delivery is then skipped
+/// instead of starting a task, and a warning naming only the trigger id is
+/// logged.
+pub(crate) fn is_in_quiet_hours(qh: &QuietHours, now: DateTime<Utc>, trigger_id: &str) -> bool {
+    let parsed = (|| {
+        let start = parse_hhmm(qh.start.trim())?;
+        let end = parse_hhmm(qh.end.trim())?;
+        if start == end {
+            return None;
+        }
+        let tz = parse_timezone(qh.timezone.trim())?;
+        Some((start, end, tz))
+    })();
+    let Some((start, end, tz)) = parsed else {
+        eprintln!(
+            "webhook: trigger {trigger_id} has unreadable quiet hours; treating the delivery as quiet"
+        );
+        return true;
     };
-    let Some(end) = parse_hhmm(qh.end.trim()) else {
-        return false;
-    };
-    if start == end {
-        return false;
-    }
-    let Some(tzif) = load_tzif(qh.timezone.trim()) else {
-        return false;
-    };
-    let offset_secs = tzif.offset_at(now.timestamp());
-    let local = now + Duration::seconds(i64::from(offset_secs));
+    let local = now.with_timezone(&tz);
     let minute_of_day = local.hour() * 60 + local.minute();
     if start < end {
         minute_of_day >= start && minute_of_day < end
@@ -345,113 +230,15 @@ pub(crate) fn is_in_quiet_hours(qh: &QuietHours, now: DateTime<Utc>) -> bool {
     }
 }
 
-/// Pure-Rust RFC 6234 SHA-256.
-fn sha256(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*word);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-/// Pure-Rust RFC 2104 HMAC-SHA256.
+/// HMAC-SHA256 (RustCrypto `hmac` + `sha2`).
 pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut key_block = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = sha256(key);
-        key_block[..32].copy_from_slice(&hashed);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut inner = Vec::with_capacity(64 + message.len());
-    for b in key_block {
-        inner.push(b ^ 0x36);
-    }
-    inner.extend_from_slice(message);
-    let inner_hash = sha256(&inner);
-
-    let mut outer = [0u8; 64 + 32];
-    for (i, b) in key_block.iter().enumerate() {
-        outer[i] = b ^ 0x5c;
-    }
-    outer[64..].copy_from_slice(&inner_hash);
-    sha256(&outer)
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts keys of any length");
+    mac.update(message);
+    mac.finalize().into_bytes().into()
 }
 
+#[cfg(test)]
 pub(crate) fn to_lower_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -462,15 +249,27 @@ pub(crate) fn to_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+/// Decodes 64 lowercase hex characters into 32 bytes.
+fn decode_lower_hex_32(s: &str) -> Option<[u8; 32]> {
+    if !is_lower_hex_64(s) {
+        return None;
     }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= std::hint::black_box(x ^ y);
+    let mut out = [0u8; 32];
+    for (i, pair) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out[i] = ((hi << 4) | lo) as u8;
     }
-    std::hint::black_box(diff) == 0
+    Some(out)
+}
+
+/// Constant-time comparison of the presented signature with the expected MAC
+/// (`subtle::ConstantTimeEq`).
+fn signature_matches(presented_hex: &str, expected: &[u8; 32]) -> bool {
+    match decode_lower_hex_32(presented_hex) {
+        Some(presented) => bool::from(presented.ct_eq(expected)),
+        None => false,
+    }
 }
 
 fn is_lower_hex_64(s: &str) -> bool {
@@ -821,9 +620,9 @@ pub(crate) async fn webhook_entry(
         return error_response(StatusCode::UNAUTHORIZED, host_text::WEBHOOK_BAD_SIGNATURE);
     }
     let signed_payload = webhook_signed_payload(ts_str, &raw_body);
-    let expected_hex = to_lower_hex(&hmac_sha256(secret.as_bytes(), &signed_payload));
+    let expected_mac = hmac_sha256(secret.as_bytes(), &signed_payload);
     drop(secret);
-    if !constant_time_eq(sig_hex.as_bytes(), expected_hex.as_bytes()) {
+    if !signature_matches(sig_hex, &expected_mac) {
         return error_response(StatusCode::UNAUTHORIZED, host_text::WEBHOOK_BAD_SIGNATURE);
     }
 
@@ -839,7 +638,7 @@ pub(crate) async fn webhook_entry(
     let in_quiet_hours = trigger
         .quiet_hours
         .as_ref()
-        .is_some_and(|qh| is_in_quiet_hours(qh, now_utc));
+        .is_some_and(|qh| is_in_quiet_hours(qh, now_utc, &trigger.id));
 
     let conn = lock_db(&state);
     let outcome: rusqlite::Result<Result<WebhookAccepted, Response>> = (|| {
@@ -1038,15 +837,18 @@ mod tests {
         assert!(validate_quiet_hours(&night).is_ok());
         assert!(is_in_quiet_hours(
             &night,
-            Utc.with_ymd_and_hms(2026, 12, 29, 23, 30, 0).unwrap()
+            Utc.with_ymd_and_hms(2026, 12, 29, 23, 30, 0).unwrap(),
+            "trg-test"
         ));
         assert!(is_in_quiet_hours(
             &night,
-            Utc.with_ymd_and_hms(2026, 12, 29, 3, 0, 0).unwrap()
+            Utc.with_ymd_and_hms(2026, 12, 29, 3, 0, 0).unwrap(),
+            "trg-test"
         ));
         assert!(!is_in_quiet_hours(
             &night,
-            Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap()
+            Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap(),
+            "trg-test"
         ));
 
         // Asia/Shanghai (+08:00): 09:00..17:00 local = 01:00..09:00 UTC
@@ -1058,11 +860,175 @@ mod tests {
         assert!(validate_quiet_hours(&sh).is_ok());
         assert!(is_in_quiet_hours(
             &sh,
-            Utc.with_ymd_and_hms(2026, 12, 29, 4, 0, 0).unwrap()
+            Utc.with_ymd_and_hms(2026, 12, 29, 4, 0, 0).unwrap(),
+            "trg-test"
         ));
         assert!(!is_in_quiet_hours(
             &sh,
-            Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap()
+            Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap(),
+            "trg-test"
+        ));
+    }
+
+    #[test]
+    fn quiet_hours_accept_iana_names_and_fail_closed_on_bad_stored_zone() {
+        for tz in [
+            "Europe/London",
+            "Asia/Shanghai",
+            "America/New_York",
+            "UTC",
+            "Etc/GMT+5",
+        ] {
+            assert!(
+                validate_quiet_hours(&QuietHours {
+                    start: "23:00".into(),
+                    end: "07:00".into(),
+                    timezone: tz.into(),
+                })
+                .is_ok(),
+                "{tz} should be a valid IANA zone"
+            );
+        }
+        for tz in ["Mars/Olympus", "../etc/passwd", "", "europe/london"] {
+            assert!(
+                validate_quiet_hours(&QuietHours {
+                    start: "23:00".into(),
+                    end: "07:00".into(),
+                    timezone: tz.into(),
+                })
+                .is_err(),
+                "{tz:?} should be rejected"
+            );
+        }
+        // A stored window whose zone cannot be resolved is treated as quiet.
+        let broken = QuietHours {
+            start: "23:00".into(),
+            end: "07:00".into(),
+            timezone: "Mars/Olympus".into(),
+        };
+        assert!(is_in_quiet_hours(
+            &broken,
+            Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap(),
+            "trg-test"
+        ));
+    }
+
+    #[test]
+    fn quiet_hours_europe_london_spring_forward_2027_03_28() {
+        // 2027-03-28 01:00 UTC: London clocks jump from 01:00 GMT to 02:00 BST.
+        let window = QuietHours {
+            start: "00:30".into(),
+            end: "02:30".into(),
+            timezone: "Europe/London".into(),
+        };
+        assert!(validate_quiet_hours(&window).is_ok());
+        let at = |h, m| Utc.with_ymd_and_hms(2027, 3, 28, h, m, 0).unwrap();
+        // 00:29 GMT, before the window opens.
+        assert!(!is_in_quiet_hours(&window, at(0, 29), "trg-test"));
+        // 00:30 GMT, window opens.
+        assert!(is_in_quiet_hours(&window, at(0, 30), "trg-test"));
+        // 00:59 GMT, just before the switch.
+        assert!(is_in_quiet_hours(&window, at(0, 59), "trg-test"));
+        // 01:00 UTC = 02:00 BST, just after the switch; 01:xx local never happens.
+        assert!(is_in_quiet_hours(&window, at(1, 0), "trg-test"));
+        // 01:29 UTC = 02:29 BST, still inside.
+        assert!(is_in_quiet_hours(&window, at(1, 29), "trg-test"));
+        // 01:30 UTC = 02:30 BST, window closed (end is exclusive).
+        assert!(!is_in_quiet_hours(&window, at(1, 30), "trg-test"));
+        // The same UTC instant a week earlier is 01:30 GMT, still inside.
+        assert!(is_in_quiet_hours(
+            &window,
+            Utc.with_ymd_and_hms(2027, 3, 21, 1, 30, 0).unwrap(),
+            "trg-test"
+        ));
+
+        // Overnight 23:00-07:00 London time.
+        let night = QuietHours {
+            start: "23:00".into(),
+            end: "07:00".into(),
+            timezone: "Europe/London".into(),
+        };
+        // 06:30 UTC = 07:30 BST, after the window; the week before it is 06:30 GMT, inside.
+        assert!(!is_in_quiet_hours(&night, at(6, 30), "trg-test"));
+        assert!(is_in_quiet_hours(
+            &night,
+            Utc.with_ymd_and_hms(2027, 3, 21, 6, 30, 0).unwrap(),
+            "trg-test"
+        ));
+        // 23:30 UTC on 2027-03-27 = 23:30 GMT, inside the overnight window.
+        assert!(is_in_quiet_hours(
+            &night,
+            Utc.with_ymd_and_hms(2027, 3, 27, 23, 30, 0).unwrap(),
+            "trg-test"
+        ));
+        // 22:30 UTC on 2027-03-28 = 23:30 BST, inside after the switch.
+        assert!(is_in_quiet_hours(&night, at(22, 30), "trg-test"));
+    }
+
+    #[test]
+    fn quiet_hours_europe_london_fall_back_2026_10_25() {
+        // 2026-10-25 01:00 UTC: London clocks go back from 02:00 BST to 01:00 GMT.
+        let window = QuietHours {
+            start: "00:30".into(),
+            end: "02:30".into(),
+            timezone: "Europe/London".into(),
+        };
+        assert!(validate_quiet_hours(&window).is_ok());
+        let at = |h, m| Utc.with_ymd_and_hms(2026, 10, 25, h, m, 0).unwrap();
+        // 23:29 UTC on 2026-10-24 = 00:29 BST, before the window opens.
+        assert!(!is_in_quiet_hours(
+            &window,
+            Utc.with_ymd_and_hms(2026, 10, 24, 23, 29, 0).unwrap(),
+            "trg-test"
+        ));
+        // 23:30 UTC on 2026-10-24 = 00:30 BST, window opens.
+        assert!(is_in_quiet_hours(
+            &window,
+            Utc.with_ymd_and_hms(2026, 10, 24, 23, 30, 0).unwrap(),
+            "trg-test"
+        ));
+        // 00:59 UTC = 01:59 BST, just before the switch.
+        assert!(is_in_quiet_hours(&window, at(0, 59), "trg-test"));
+        // 01:00 UTC = 01:00 GMT, just after the switch (01:xx repeats).
+        assert!(is_in_quiet_hours(&window, at(1, 0), "trg-test"));
+        // 02:29 UTC = 02:29 GMT, still inside.
+        assert!(is_in_quiet_hours(&window, at(2, 29), "trg-test"));
+        // 02:30 UTC = 02:30 GMT, window closed.
+        assert!(!is_in_quiet_hours(&window, at(2, 30), "trg-test"));
+        // The same UTC instant a week earlier is 02:30 BST, also closed, but
+        // 01:30 UTC a week earlier is 02:30 BST... check 01:45 UTC a week
+        // earlier = 02:45 BST, outside, while 01:45 UTC on the day = 01:45 GMT, inside.
+        assert!(!is_in_quiet_hours(
+            &window,
+            Utc.with_ymd_and_hms(2026, 10, 18, 1, 45, 0).unwrap(),
+            "trg-test"
+        ));
+        assert!(is_in_quiet_hours(&window, at(1, 45), "trg-test"));
+
+        // Overnight 23:00-07:00 London time.
+        let night = QuietHours {
+            start: "23:00".into(),
+            end: "07:00".into(),
+            timezone: "Europe/London".into(),
+        };
+        // 06:30 UTC = 06:30 GMT, inside; a week earlier 06:30 UTC = 07:30 BST, outside.
+        assert!(is_in_quiet_hours(&night, at(6, 30), "trg-test"));
+        assert!(!is_in_quiet_hours(
+            &night,
+            Utc.with_ymd_and_hms(2026, 10, 18, 6, 30, 0).unwrap(),
+            "trg-test"
+        ));
+        // 23:30 UTC on 2026-10-24 = 00:30 BST, inside the overnight window.
+        assert!(is_in_quiet_hours(
+            &night,
+            Utc.with_ymd_and_hms(2026, 10, 24, 23, 30, 0).unwrap(),
+            "trg-test"
+        ));
+        // 22:30 UTC on 2026-10-24 = 23:30 BST, inside.
+        assert!(is_in_quiet_hours(
+            &night,
+            Utc.with_ymd_and_hms(2026, 10, 24, 22, 30, 0).unwrap(),
+            "trg-test"
         ));
     }
 
