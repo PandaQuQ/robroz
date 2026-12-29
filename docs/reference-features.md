@@ -663,5 +663,5 @@ Wave 1（P0-1 / P0-2 / P0-3）与 P1-3 已全部合入收口；Wave 2（P1-1 / P
 | P1-3 | 群成员 / 群主 / 协议水位面板（People & Protocol Status） | 复用 `#266` `GET /api/groups/{id}/protocol-status` 与 `PATCH /api/groups/{id}/leader` | 已完成（`robroz#266` `bc030438` + `robroz-client#52` `1a58d272`） |
 | P1-1 | 群聊话题分支（Group Topic Threads） | `threadRootId` / `threadReplyCount` / `threadLastReplyAt`、`GET /api/groups/{id}/threads`、`GET /api/groups/{id}/threads/{rootMessageId}` | 已完成（`robroz#271` `bbca2f71` + `robroz-client#56` `f2d305d1`） |
 | P1-2 | 图片分组附件（Grouped Image Attachments） | `ImageAttachment`、`POST/GET /api/groups/{id}/attachments/images`、`Say.imageIds` / `Message.images`（单条最多 9 张、单张 ≤ 10 MiB） | 后端已完成（`robroz#271` `bbca2f71`），客户端 PR `robroz-client#57` 待合 |
-| Wave 3 | P2-1 聊天气泡内凭据与自定义 MCP 卡片、P2-2 移动端语音输入与紧凑审批卡 | `contract-v0.4.6`（`crates/robroz-contract/src/v046.rs` + `docs/api.md#v046-additions`） | 契约已定义，待后端/客户端实现 |
+| Wave 3 | P2-1 聊天气泡内凭据与自定义 MCP 卡片、P2-2 移动端语音输入与紧凑审批卡 | `contract-v0.4.6`（`crates/robroz-contract/src/v046.rs` + `docs/api.md#v046-additions`） | 已完成（`robroz#273` `25770700` + `robroz-client#58` `a8a107a1`） |
 | Wave 4 | P3-1 例行任务运行历史 / 立刻跑一次 / 编辑、人工重跑中断任务、可编辑例行任务提议卡；P3-2 触发器与 Webhook | `contract-v0.4.7`（`crates/robroz-contract/src/v047.rs` + `docs/api.md#v047-additions`） | 契约已定义，待后端/客户端实现 |

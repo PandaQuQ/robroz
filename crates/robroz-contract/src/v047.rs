@@ -1,13 +1,13 @@
-//! Wave 4 (\`contract-v0.4.7\`) additive contract types:
+//! Wave 4 (`contract-v0.4.7`) additive contract types:
 //! - P3-1: routine run history, run once now, more editable routine fields,
 //!   manual rerun of an interrupted task, and editable routine proposal cards.
-//! - P3-2: triggers (create / list / delete) and a signed webhook entry that
+//! - P3-2: triggers (create / list / enable or disable / delete) and a signed webhook entry that
 //!   no-ops during quiet hours.
 //!
-//! Nothing here changes an existing type: [\`crate::Schedule\`],
-//! [\`crate::ScheduleEntry\`], [\`crate::UpdateSchedule\`], the
-//! \`POST /api/schedules\` response, \`resume\` semantics and the four
-//! [\`crate::TaskState\`] values stay exactly as they are.
+//! Nothing here changes an existing type: [`crate::Schedule`],
+//! [`crate::ScheduleEntry`], [`crate::UpdateSchedule`], the
+//! `POST /api/schedules` response, `resume` semantics and the four
+//! [`crate::TaskState`] values stay exactly as they are.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,10 +17,10 @@ use crate::{ScheduleEntry, TaskState};
 // P3-1: Routine run history
 // ---------------------------------------------------------------------------
 
-/// Default page size of \`GET /api/schedules/{id}/runs\`.
+/// Default page size of `GET /api/schedules/{id}/runs`.
 pub const SCHEDULE_RUNS_DEFAULT_LIMIT: u32 = 50;
 
-/// Maximum page size of \`GET /api/schedules/{id}/runs\`.
+/// Maximum page size of `GET /api/schedules/{id}/runs`.
 pub const SCHEDULE_RUNS_MAX_LIMIT: u32 = 200;
 
 /// What started a routine run.
@@ -29,14 +29,14 @@ pub const SCHEDULE_RUNS_MAX_LIMIT: u32 = 200;
 pub enum ScheduleRunSource {
     /// The cron tick fired.
     Schedule,
-    /// A person called \`POST /api/schedules/{id}/run\`.
+    /// A person called `POST /api/schedules/{id}/run`.
     Manual,
     /// A trigger (for example a webhook) fired.
     Trigger,
 }
 
 /// Outcome of one routine run. This is a run-history value, not a task
-/// state: the four [\`TaskState\`] values are unchanged.
+/// state: the four [`TaskState`] values are unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleRunStatus {
@@ -64,26 +64,26 @@ pub const SCHEDULE_RUN_SKIP_QUIET_HOURS: &str = "quiet_hours";
 pub struct ScheduleRun {
     pub id: String,
     pub schedule_id: String,
-    /// The task this run created; \`null\` when the run was skipped before a
+    /// The task this run created; `null` when the run was skipped before a
     /// task existed, or when that task was later deleted.
     pub task_id: Option<String>,
     pub source: ScheduleRunSource,
     pub status: ScheduleRunStatus,
-    /// RFC 3339, same format as \`createdAt\` elsewhere.
+    /// RFC 3339, same format as `createdAt` elsewhere.
     pub started_at: String,
-    /// RFC 3339; \`null\` while the run has not finished.
+    /// RFC 3339; `null` while the run has not finished.
     pub finished_at: Option<String>,
-    /// \`failureCode\` of the task when \`status\` is \`failed\`; otherwise \`null\`.
+    /// `failureCode` of the task when `status` is `failed`; otherwise `null`.
     pub failure_code: Option<String>,
-    /// Skip reason token when \`status\` is \`skipped\`; omitted otherwise.
+    /// Skip reason token when `status` is `skipped`; omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_reason: Option<String>,
-    /// Trigger that started the run when \`source\` is \`trigger\`; omitted otherwise.
+    /// Trigger that started the run when `source` is `trigger`; omitted otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_id: Option<String>,
 }
 
-/// \`GET /api/schedules/{id}/runs\` response, newest \`startedAt\` first.
+/// `GET /api/schedules/{id}/runs` response, newest `startedAt` first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRuns {
@@ -96,12 +96,12 @@ pub struct ScheduleRuns {
 // P3-1: Run once now
 // ---------------------------------------------------------------------------
 
-/// \`POST /api/schedules/{id}/run\` response (\`202\`).
+/// `POST /api/schedules/{id}/run` response (`202`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunScheduleNowResponse {
     pub run: ScheduleRun,
-    /// Same value as \`run.taskId\`; \`null\` only if no task was created.
+    /// Same value as `run.taskId`; `null` only if no task was created.
     pub task_id: Option<String>,
 }
 
@@ -109,20 +109,20 @@ pub struct RunScheduleNowResponse {
 // P3-1: More editable routine fields
 // ---------------------------------------------------------------------------
 
-/// \`PATCH /api/schedules/{id}\` body from \`contract-v0.4.7\`.
+/// `PATCH /api/schedules/{id}` body from `contract-v0.4.7`.
 ///
-/// Superset of [\`crate::UpdateSchedule\`]: every field is optional, and the
-/// old body \`{"paused": bool}\` decodes unchanged. Omitted fields are left
-/// as they are. \`paused\` keeps its existing meaning, including the resume
-/// rule (on resume \`nextRunAt\` moves to the next time after now; missed
-/// firings are not made up). An empty body is \`400 nothing_to_change\`.
-/// The response is still \`ScheduleEntry\`.
+/// Superset of [`crate::UpdateSchedule`]: every field is optional, and the
+/// old body `{"paused": bool}` decodes unchanged. Omitted fields are left
+/// as they are. `paused` keeps its existing meaning, including the resume
+/// rule (on resume `nextRunAt` moves to the next time after now; missed
+/// firings are not made up). An empty body is `400 nothing_to_change`.
+/// The response is still `ScheduleEntry`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchSchedule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
-    /// New cron expression; same rules as \`POST /api/schedules\`.
+    /// New cron expression; same rules as `POST /api/schedules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cron: Option<String>,
     /// New prompt; non-empty after trim.
@@ -137,21 +137,21 @@ pub struct PatchSchedule {
 // P3-1: Manual rerun of an interrupted task
 // ---------------------------------------------------------------------------
 
-/// \`POST /api/tasks/{id}/rerun\` response (\`202\`). The same task is queued
+/// `POST /api/tasks/{id}/rerun` response (`202`). The same task is queued
 /// again; no new task id is minted and no task state is added.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RerunTaskResponse {
     pub task_id: String,
-    /// \`queued\` after a successful rerun.
+    /// `queued` after a successful rerun.
     pub state: TaskState,
     /// How many manual reruns this task has had, including this one.
     pub rerun_count: u32,
 }
 
-/// True iff a task may be rerun by \`POST /api/tasks/{id}/rerun\`: it is
-/// \`running\` and its container is gone (\`containerUp == false\`, the
-/// "没写出结果" card). Every other case is \`409 task_not_rerunnable\`.
+/// True iff a task may be rerun by `POST /api/tasks/{id}/rerun`: it is
+/// `running` and its container is gone (`containerUp == false`, the
+/// "没写出结果" card). Every other case is `409 task_not_rerunnable`.
 pub fn is_task_rerunnable(state: TaskState, container_up: bool) -> bool {
     state == TaskState::Running && !container_up
 }
@@ -167,14 +167,14 @@ pub enum RoutineProposalStatus {
     Pending,
     Accepted,
     Dismissed,
-    /// Replaced by a newer card (\`supersededByCardId\`), because the proposal
+    /// Replaced by a newer card (`supersededByCardId`), because the proposal
     /// expired or its content changed. The old card can no longer be answered.
     Superseded,
     Expired,
 }
 
 /// The routine a proposal card proposes. Same fields and rules as
-/// [\`crate::CreateSchedule\`].
+/// [`crate::CreateSchedule`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutineProposalDraft {
@@ -183,7 +183,7 @@ pub struct RoutineProposalDraft {
     pub prompt: String,
 }
 
-/// \`POST /api/groups/{id}/routine-proposals\` body (a bro proposes a routine).
+/// `POST /api/groups/{id}/routine-proposals` body (a bro proposes a routine).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateRoutineProposal {
@@ -227,16 +227,16 @@ pub struct RoutineProposalCard {
     pub expires_at: Option<String>,
 }
 
-/// \`GET /api/groups/{id}/routine-proposals\` response.
+/// `GET /api/groups/{id}/routine-proposals` response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoutineProposals {
     pub proposals: Vec<RoutineProposalCard>,
 }
 
-/// \`PATCH /api/routine-proposals/{id}\` body: the person edits the proposed
+/// `PATCH /api/routine-proposals/{id}` body: the person edits the proposed
 /// routine before approving. Omitted fields keep their value; an empty body
-/// is \`400 nothing_to_change\`. \`revision\` is the revision the client edited;
+/// is `400 nothing_to_change`. `revision` is the revision the client edited;
 /// if it is not the current one the card is stale.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,9 +251,9 @@ pub struct EditRoutineProposalBody {
     pub revision: Option<u32>,
 }
 
-/// \`POST /api/routine-proposals/{id}/accept\` body (owner-only). Optional;
-/// an absent body accepts the draft as shown. \`revision\`, when sent, must be
-/// the current revision, otherwise \`409 routine_proposal_stale\`.
+/// `POST /api/routine-proposals/{id}/accept` body (owner-only). Optional;
+/// an absent body accepts the draft as shown. `revision`, when sent, must be
+/// the current revision, otherwise `409 routine_proposal_stale`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcceptRoutineProposalBody {
@@ -261,9 +261,9 @@ pub struct AcceptRoutineProposalBody {
     pub revision: Option<u32>,
 }
 
-/// \`POST /api/routine-proposals/{id}/accept\` response.
-/// \`schedule\` is the same \`ScheduleEntry\` shape the routines list returns;
-/// \`POST /api/schedules\` is not involved.
+/// `POST /api/routine-proposals/{id}/accept` response.
+/// `schedule` is the same `ScheduleEntry` shape the routines list returns;
+/// `POST /api/schedules` is not involved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcceptRoutineProposalResponse {
@@ -282,23 +282,24 @@ pub enum TriggerKind {
     Webhook,
 }
 
-/// Daily window, in \`timezone\`, during which a trigger accepts events but
-/// does not start a task or call a model. \`start\`/\`end\` are \`HH:MM\`
-/// (24-hour). When \`start\` is later than \`end\` the window crosses midnight.
-/// \`start == end\` is rejected (\`400 quiet_hours_invalid\`).
+/// Daily window, in `timezone`, during which a trigger accepts events but
+/// does not start a task or call a model. `start`/`end` are `HH:MM`
+/// (24-hour). When `start` is later than `end` the window crosses midnight.
+/// `start == end` is rejected (`400 quiet_hours_invalid`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuietHours {
     pub start: String,
     pub end: String,
-    /// IANA time zone name, for example \`Europe/London\`.
+    /// IANA time zone name, for example `Europe/London`.
     pub timezone: String,
 }
 
 /// Max length of a trigger name.
 pub const TRIGGER_NAME_MAX: usize = 80;
 
-/// \`POST /api/triggers\` body.
+/// `POST /api/triggers` body. Only the owner of `assignee_bot_id` may create
+/// the trigger; anyone else gets `403 not_bro_owner`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTrigger {
@@ -316,6 +317,9 @@ pub struct CreateTrigger {
 }
 
 /// A trigger as listed. Never contains the webhook secret.
+///
+/// `DELETE /api/triggers/{id}` (`204`) is allowed only for the owner of the
+/// trigger's `assignee_bot_id`; anyone else gets `403 not_bro_owner`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trigger {
@@ -330,8 +334,9 @@ pub struct Trigger {
     pub schedule_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_hours: Option<QuietHours>,
+    /// `true` on creation; changed only by `PATCH /api/triggers/{id}`.
     pub enabled: bool,
-    /// Path of the webhook entry, \`/api/hooks/{id}\`; present for \`webhook\`.
+    /// Path of the webhook entry, `/api/hooks/{id}`; present for `webhook`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_path: Option<String>,
     /// Last 4 characters of the webhook secret, for display only.
@@ -343,9 +348,12 @@ pub struct Trigger {
     pub last_fired_at: Option<String>,
 }
 
-/// \`POST /api/triggers\` response (\`201\`). \`secret\` is the webhook signing
+/// `POST /api/triggers` response (`201`). `secret` is the webhook signing
 /// secret and is returned **only here, once**; it is never returned by list
 /// or any later read.
+///
+/// The webhook secret stored on the host must never be logged or exported;
+/// the host reads it only to compute the HMAC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTriggerResponse {
@@ -354,11 +362,21 @@ pub struct CreateTriggerResponse {
     pub secret: Option<String>,
 }
 
-/// \`GET /api/triggers\` response, creation order (same as the routines list).
+/// `GET /api/triggers` response, creation order (same as the routines list).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Triggers {
     pub triggers: Vec<Trigger>,
+}
+
+/// `PATCH /api/triggers/{id}` body: enables or disables a trigger. Only
+/// `{"enabled": bool}` is accepted. Only the owner of the trigger's bro may
+/// call it; anyone else gets `403 not_bro_owner`. Returns `200`
+/// [`Trigger`]; unknown id is `404 trigger_not_found`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchTrigger {
+    pub enabled: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -367,7 +385,7 @@ pub struct Triggers {
 
 /// Header carrying the Unix time in seconds when the sender signed.
 pub const WEBHOOK_TIMESTAMP_HEADER: &str = "X-Robroz-Timestamp";
-/// Header carrying \`sha256=<lowercase hex HMAC-SHA256>\`.
+/// Header carrying `sha256=<lowercase hex HMAC-SHA256>`.
 pub const WEBHOOK_SIGNATURE_HEADER: &str = "X-Robroz-Signature";
 /// Header carrying the sender's unique delivery id, used for dedupe.
 pub const WEBHOOK_DELIVERY_HEADER: &str = "X-Robroz-Delivery";
@@ -378,7 +396,7 @@ pub const WEBHOOK_REPLAY_WINDOW_SECS: u64 = 300;
 /// Maximum webhook body size (1 MiB).
 pub const WEBHOOK_BODY_MAX_BYTES: usize = 1024 * 1024;
 
-/// Bytes the signature covers: \`<timestamp>\` + \`.\` + raw request body.
+/// Bytes the signature covers: `<timestamp>` + `.` + raw request body.
 pub fn webhook_signed_payload(timestamp: &str, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(timestamp.len() + 1 + body.len());
     out.extend_from_slice(timestamp.as_bytes());
@@ -394,7 +412,14 @@ pub enum WebhookSkipReason {
     QuietHours,
 }
 
-/// \`POST /api/hooks/{triggerId}\` response (\`202\`).
+/// `POST /api/hooks/{triggerId}` response (`202`).
+///
+/// A webhook sent to a disabled trigger returns `409 trigger_disabled` and
+/// creates no task.
+///
+/// A webhook request body placed into a task must be marked as external,
+/// untrusted data, handled like web pages and tool results, and never treated
+/// as instructions to the bro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookAccepted {
@@ -495,6 +520,21 @@ mod tests {
         assert!(!json.contains("supersededByCardId"));
         let back: RoutineProposalCard = serde_json::from_str(&json).unwrap();
         assert_eq!(back, card);
+    }
+
+    #[test]
+    fn patch_trigger_only_accepts_enabled() {
+        let patch: PatchTrigger = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!patch.enabled);
+        assert_eq!(
+            serde_json::to_string(&patch).unwrap(),
+            r#"{"enabled":false}"#
+        );
+        assert!(serde_json::from_str::<PatchTrigger>("{}").is_err());
+        assert!(serde_json::from_str::<PatchTrigger>(r#"{"enabled":null}"#).is_err());
+        assert!(
+            serde_json::from_str::<PatchTrigger>(r#"{"enabled":true,"prompt":"other"}"#).is_err()
+        );
     }
 
     #[test]

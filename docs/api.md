@@ -1804,9 +1804,12 @@ Triggers start a task for a bro when an outside event arrives, instead of on a c
 - `kind` (`TriggerKind`): `webhook`. Other kinds may be added later; clients should ignore triggers whose `kind` they do not know.
 - `scheduleId` optionally aligns the trigger with a routine in the same group; firings of an aligned trigger are recorded in that routine's run history with `source` `trigger`.
 - `quietHours` (`QuietHours`): `{"start":"HH:MM","end":"HH:MM","timezone":"<IANA name>"}`. A window with `start` later than `end` crosses midnight. Invalid values: 400 `quiet_hours_invalid`.
+- **Authorization**: only the owner of the bro (`assigneeBotId`) may call `POST /api/triggers`, `PATCH /api/triggers/{id}` or `DELETE /api/triggers/{id}`, the same rule as routine proposal cards. Anyone else gets 403 `not_bro_owner`.
+- **Secret storage**: the webhook secret stored on the host must never be logged or exported; the host reads it only to compute the HMAC.
 - **Endpoints**:
   - `POST /api/triggers` (`CreateTrigger`: `{"groupId","assigneeBotId","kind","prompt","name"?,"scheduleId"?,"quietHours"?}`) → 201 `CreateTriggerResponse` (`{"trigger":Trigger,"secret"?}`). For `webhook`, `secret` is the signing secret and is returned **only in this response, once**. `name` is at most `TRIGGER_NAME_MAX` (80) characters.
   - `GET /api/triggers[?groupId=...]` → 200 `Triggers` (`{"triggers":[Trigger]}`), creation order. Never includes `secret`.
+  - `PATCH /api/triggers/{id}` (`PatchTrigger`: `{"enabled": bool}`) → 200 `Trigger`. Only `enabled` is accepted; it is required, and any other field is rejected. New triggers start with `enabled` `true`; setting the current value again is a no-op. 404 `trigger_not_found`.
   - `DELETE /api/triggers/{id}` → 204. 404 `trigger_not_found`.
   - 404 `group_not_found`; 400 「这个 Bot 不在群里」; 400 「请填写内容」.
 
@@ -1818,10 +1821,10 @@ Triggers start a task for a bro when an outside event arrives, instead of on a c
   - `X-Robroz-Signature` (`WEBHOOK_SIGNATURE_HEADER`): `sha256=` + lowercase hex HMAC-SHA256, keyed with the trigger secret, over `webhook_signed_payload`: the timestamp, a `.`, and the raw request body bytes.
   - `X-Robroz-Delivery` (`WEBHOOK_DELIVERY_HEADER`): unique delivery id chosen by the sender.
 - **Checks, in order**:
-  1. Unknown trigger: 404 `trigger_not_found`. Disabled trigger: 409 `trigger_disabled`.
+  1. Unknown trigger: 404 `trigger_not_found`. A webhook sent to a disabled trigger (`enabled` `false`, set by `PATCH /api/triggers/{id}`) returns 409 `trigger_disabled` and creates no task and no run.
   2. Body over `WEBHOOK_BODY_MAX_BYTES` (1 MiB): 413 `webhook_body_too_large`.
   3. Missing or malformed timestamp, or more than `WEBHOOK_REPLAY_WINDOW_SECS` (300) seconds away from host time in either direction: 401 `webhook_timestamp_outside_window`.
   4. Missing, malformed or non-matching signature: 401 `webhook_bad_signature`. The host compares signatures in constant time.
   5. Missing delivery id: 401 `webhook_bad_signature`. A delivery id already accepted for this trigger within the replay window (kept at least twice the window): 409 `webhook_replay`.
-- **Accepted**: 202 `WebhookAccepted` (`{"triggerId","runId"?,"taskId"?,"skipped"?}`). The host creates one ordinary task for `assigneeBotId` with the trigger's `prompt`; the body is stored with the task as input data and is not run as instructions by itself.
+- **Accepted**: 202 `WebhookAccepted` (`{"triggerId","runId"?,"taskId"?,"skipped"?}`). The host creates one ordinary task for `assigneeBotId` with the trigger's `prompt`; the body is stored with the task as input data. A webhook request body placed into a task must be marked as external, untrusted data, handled like web pages and tool results, and never treated as instructions to the bro.
 - **Quiet hours**: a valid delivery that arrives inside the trigger's `quietHours` is accepted and recorded (delivery id stored, so a retry is still a replay) but starts no task and calls no model: 202 with `"skipped":"quiet_hours"` and no `taskId`. When the trigger is aligned with a routine, a `skipped` run with `skipReason` `quiet_hours` is added to its history. Skipped deliveries are not replayed after quiet hours end.
