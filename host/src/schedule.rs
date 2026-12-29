@@ -3,6 +3,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use croner::parser::{CronParser, Seconds, Year};
 use croner::Cron;
+use robroz_contract::{ScheduleRunSource, ScheduleRunStatus, SCHEDULE_RUN_SKIP_PREVIOUS_RUNNING};
 use robroz_policy::should_start_container;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
@@ -116,12 +117,37 @@ pub fn tick(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<TickRepor
                 "UPDATE schedules SET last_task_id = ?1, next_run_at = ?2 WHERE id = ?3",
                 params![task_id, stamp(following), schedule.id],
             )?;
+            crate::routines::record_run(
+                &tx,
+                &schedule.id,
+                Some(&task_id),
+                ScheduleRunSource::Schedule,
+                ScheduleRunStatus::Started,
+                &created_at,
+                None,
+                None,
+                None,
+                None,
+            )?;
             report.created.push(task_id);
         } else {
             // Previous run still queued or live: skip this occurrence, no backfill.
+            let skipped_at = stamp(now);
             tx.execute(
                 "UPDATE schedules SET next_run_at = ?1 WHERE id = ?2",
                 params![stamp(following), schedule.id],
+            )?;
+            crate::routines::record_run(
+                &tx,
+                &schedule.id,
+                None,
+                ScheduleRunSource::Schedule,
+                ScheduleRunStatus::Skipped,
+                &skipped_at,
+                Some(&skipped_at),
+                None,
+                Some(SCHEDULE_RUN_SKIP_PREVIOUS_RUNNING),
+                None,
             )?;
             report.skipped.push(schedule.id.clone());
         }
@@ -131,7 +157,7 @@ pub fn tick(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<TickRepor
 }
 
 /// Queued, or running with a live container.
-fn last_task_is_live(conn: &Connection, task_id: &str) -> rusqlite::Result<bool> {
+pub(crate) fn last_task_is_live(conn: &Connection, task_id: &str) -> rusqlite::Result<bool> {
     let row: Option<(String, i64)> = conn
         .query_row(
             "SELECT state, container_up FROM tasks WHERE id = ?1",

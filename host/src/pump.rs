@@ -992,23 +992,43 @@ fn write_outcome(
             tx.commit()?;
         }
         Outcome::Failed(failure) => {
-            conn.execute(
+            let changed = conn.execute(
                 "UPDATE tasks SET state = 'done', container_up = 0, get_count = ?1, updated_at = ?2, failure = ?4,
                                   failure_data = ?5, progress = NULL
                  WHERE id = ?3 AND state = 'running'",
                 params![get_count, updated_at, task.id, failure.text, failure.json()],
             )?;
+            if changed > 0 {
+                let code = crate::routines::failure_code_str(failure.data.code);
+                crate::routines::finish_run_for_task(
+                    conn,
+                    &task.id,
+                    robroz_contract::ScheduleRunStatus::Failed,
+                    updated_at,
+                    code.as_deref(),
+                )?;
+            }
         }
         // Compare-and-set on `running`: a late writer cannot end it twice.
         // No delivery, never re-queued; same shape as `Failed`.
         Outcome::Dead => {
             let dead = Failure::no_result();
-            conn.execute(
+            let changed = conn.execute(
                 "UPDATE tasks SET state = 'done', container_up = 0, get_count = ?1, updated_at = ?2, failure = ?4,
                                   failure_data = ?5, progress = NULL
                  WHERE id = ?3 AND state = 'running'",
                 params![get_count, updated_at, task.id, dead.text, dead.json()],
             )?;
+            if changed > 0 {
+                let code = crate::routines::failure_code_str(dead.data.code);
+                crate::routines::finish_run_for_task(
+                    conn,
+                    &task.id,
+                    robroz_contract::ScheduleRunStatus::Failed,
+                    updated_at,
+                    code.as_deref(),
+                )?;
+            }
         }
         Outcome::Done => {
             let delivery_id = Uuid::new_v4().to_string();
@@ -1018,6 +1038,15 @@ fn write_outcome(
                  WHERE id = ?3 AND state = 'running'",
                 params![get_count, updated_at, task.id],
             )?;
+            if changed > 0 {
+                crate::routines::finish_run_for_task(
+                    &tx,
+                    &task.id,
+                    robroz_contract::ScheduleRunStatus::Succeeded,
+                    updated_at,
+                    None,
+                )?;
+            }
             if changed > 0 {
                 tx.execute(
                     "INSERT INTO deliveries (id, group_id, task_id, summary, path, briefing, created_at, failure, needs_setup,
