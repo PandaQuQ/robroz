@@ -266,7 +266,12 @@ pub(crate) async fn say(
                 Some(task)
             }
         };
-        if in_group && queue_id.is_none() {
+        let mention_only_silent = in_group
+            && task.is_none()
+            && queue_id.is_none()
+            && crate::group_settings::reply_policy(&tx, &group_id)?
+                == robroz_contract::ReplyPolicy::MentionOnly;
+        if in_group && queue_id.is_none() && !mention_only_silent {
             let mentioned = task
                 .as_ref()
                 .map(|t| (t.assignee_bot_id.as_str(), t.id.as_str()));

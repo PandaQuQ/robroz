@@ -155,6 +155,24 @@ fn can_see(
     )
 }
 
+/// `None` when the group does not exist; `Some(Ok(()))` when `user` may manage
+/// it (creator or admin); `Some(Err(host_text))` when forbidden (non-member
+/// gets `NOT_GROUP_MEMBER`, member non-creator gets `NOT_GROUP_CREATOR`, DM
+/// gets `GROUP_IS_DM`).
+pub(crate) fn user_can_manage_group(
+    conn: &Connection,
+    group_id: &str,
+    user: &CurrentUser,
+) -> rusqlite::Result<Option<Result<(), &'static str>>> {
+    let Some(g) = group_row(conn, group_id)? else {
+        return Ok(None);
+    };
+    if !can_see(conn, group_id, &g, user)? {
+        return Ok(Some(Err(robroz_contract::host_text::NOT_GROUP_MEMBER)));
+    }
+    Ok(Some(may_manage(conn, &g, user)?))
+}
+
 /// `Ok(())` when `user` may rename or delete the group.
 fn may_manage(
     conn: &Connection,
@@ -358,7 +376,7 @@ pub(crate) fn delete_rows(conn: &Connection, id: &str, name: &str) -> rusqlite::
         "INSERT OR REPLACE INTO group_tombstones (id, name, deleted_at) VALUES (?1, ?2, ?3)",
         params![id, name, now],
     )?;
-    for table in ["follow_ups", "router_plans", "step_clocks"] {
+    for table in ["follow_ups", "router_plans", "step_clocks", "task_runtimes"] {
         conn.execute(
             &format!(
                 "DELETE FROM {table} WHERE task_id IN (SELECT id FROM tasks WHERE group_id = ?1)"
@@ -380,6 +398,8 @@ pub(crate) fn delete_rows(conn: &Connection, id: &str, name: &str) -> rusqlite::
         "group_skills",
         "group_mcp",
         "memberships",
+        "group_settings",
+        "draft_cards",
         "group_changes",
     ] {
         conn.execute(&format!("DELETE FROM {table} WHERE group_id = ?1"), [id])?;
@@ -406,6 +426,17 @@ pub(crate) fn remove_files(volumes_root: &Path, control_root: &Path, id: &str, d
         if dir.exists() {
             if let Err(err) = std::fs::remove_dir_all(&dir) {
                 eprintln!("delete group {id}: remove {}: {err}", dir.display());
+            }
+        }
+        let bots_root = volumes_root.join("_bots");
+        if let Ok(entries) = std::fs::read_dir(&bots_root) {
+            for entry in entries.flatten() {
+                let bot_group = entry.path().join(id);
+                if bot_group.exists() {
+                    if let Err(err) = std::fs::remove_dir_all(&bot_group) {
+                        eprintln!("delete group {id}: remove {}: {err}", bot_group.display());
+                    }
+                }
             }
         }
     }

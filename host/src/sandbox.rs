@@ -33,6 +33,8 @@ pub struct RunRequest<'a> {
     /// This task's control dir. Mounted read-only at `/control`.
     pub control_dir: &'a Path,
     pub task_id: &'a str,
+    /// Optional relative working directory under `/workspace` (P4-1 `GroupSettings.workdir`).
+    pub workdir: Option<&'a str>,
 }
 
 pub trait Sandbox {
@@ -160,8 +162,23 @@ fn run_argv(req: &RunRequest<'_>, user: Option<&str>) -> Vec<String> {
         format!("{}:/control:ro", req.control_dir.display()),
         "-e".into(),
         format!("ROBROZ_TASK_ID={}", req.task_id),
-        req.image.to_string(),
     ]);
+    if let Some(workdir) = req.workdir {
+        let segments: Vec<&str> = workdir
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        let container_wd = if segments.is_empty() {
+            "/workspace".to_string()
+        } else {
+            format!("/workspace/{}", segments.join("/"))
+        };
+        argv.push("-w".into());
+        argv.push(container_wd);
+        argv.push("-e".into());
+        argv.push(format!("ROBROZ_WORKDIR={workdir}"));
+    }
+    argv.push(req.image.to_string());
     argv
 }
 
@@ -234,6 +251,8 @@ pub(crate) struct FakeContainer {
     pub group_dir: std::path::PathBuf,
     pub control_dir: std::path::PathBuf,
     pub task_id: String,
+    /// Optional relative working directory requested for this container.
+    pub workdir: Option<String>,
     /// Read from the control dir's `prompt.txt` at start, for assertions.
     pub prompt: String,
     pub phase: ContainerPhase,
@@ -303,6 +322,7 @@ impl Sandbox for FakeSandbox {
             group_dir: req.group_dir.to_path_buf(),
             control_dir: req.control_dir.to_path_buf(),
             task_id: req.task_id.to_string(),
+            workdir: req.workdir.map(str::to_string),
             prompt,
             phase: ContainerPhase::Running,
         });
@@ -345,6 +365,7 @@ mod tests {
                 group_dir: Path::new("/var/robroz/groups/group-1"),
                 control_dir: Path::new("/var/robroz/control/task-1"),
                 task_id: "task-1",
+                workdir: None,
             })
             .unwrap();
         let argv = calls.lock().unwrap()[0].clone();
@@ -399,6 +420,28 @@ mod tests {
     fn docker_run_argv_omits_user_when_unset() {
         let argv = recorded_run(None);
         assert!(!argv.iter().any(|arg| arg == "--user"));
+    }
+
+    #[test]
+    fn docker_run_argv_sets_relative_workdir_when_present() {
+        let argv = run_argv(
+            &RunRequest {
+                name: "robroz-task-1",
+                image: "robroz-runner:local",
+                group_dir: Path::new("/var/robroz/groups/group-1"),
+                control_dir: Path::new("/var/robroz/control/task-1"),
+                task_id: "task-1",
+                workdir: Some("./docs/sub/"),
+            },
+            None,
+        );
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair == ["-w", "/workspace/docs/sub"]));
+        assert!(argv
+            .windows(2)
+            .any(|pair| pair == ["-e", "ROBROZ_WORKDIR=./docs/sub/"]));
+        assert_eq!(argv.last().map(String::as_str), Some("robroz-runner:local"));
     }
 
     #[test]

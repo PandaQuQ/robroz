@@ -75,6 +75,7 @@ pub(crate) struct Candidate {
 /// Which rule picked the bro. `as_str` is what the log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rule {
+    Leader,
     FollowUp,
     OnlyBro,
     Model,
@@ -85,6 +86,7 @@ pub(crate) enum Rule {
 impl Rule {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Rule::Leader => "leader",
             Rule::FollowUp => "follow_up",
             Rule::OnlyBro => "only_bro",
             Rule::Model => "model",
@@ -344,7 +346,28 @@ pub(crate) fn plan(
     group_id: &str,
     mentioned: bool,
 ) -> rusqlite::Result<Plan> {
-    if !enabled || mentioned || crate::bros::dm_bot(conn, group_id)?.is_some() {
+    if mentioned || crate::bros::dm_bot(conn, group_id)?.is_some() {
+        return Ok(Plan::Off);
+    }
+    let policy = crate::group_settings::reply_policy(conn, group_id)?;
+    if policy == robroz_contract::ReplyPolicy::MentionOnly {
+        return Ok(Plan::Off);
+    }
+    if policy == robroz_contract::ReplyPolicy::LeaderFirst {
+        let leader: Option<String> = conn
+            .query_row(
+                "SELECT g.leader_bot_id FROM groups g
+                 JOIN memberships m ON m.group_id = g.id AND m.bot_id = g.leader_bot_id
+                 WHERE g.id = ?1",
+                [group_id],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(leader_id) = leader {
+            return Ok(Plan::Decided(Decision::by(&leader_id, Rule::Leader)));
+        }
+    }
+    if !enabled {
         return Ok(Plan::Off);
     }
     let ctx = context(conn, group_id)?;

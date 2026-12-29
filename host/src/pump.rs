@@ -71,6 +71,8 @@ struct TaskRow {
     turn_hidden: bool,
     /// Split by the Router: it has a row in `router_plans`.
     routed: bool,
+    /// Snapshotted runtime isolation for this task (P4-3).
+    runtime_isolation: robroz_contract::RuntimeIsolation,
 }
 
 /// What pump decided for an exited container, written back under the lock.
@@ -321,7 +323,12 @@ fn cancel_overdue(
             timeout.as_secs()
         );
         let _ = crate::mcp_tools::remove_pending(&cfg.control_root.join(&task.id));
-        let group_dir = group_volume(cfg.volumes_root, &task.group_id);
+        let group_dir = task_volume(
+            cfg.volumes_root,
+            &task.group_id,
+            &task.assignee_bot_id,
+            task.runtime_isolation,
+        );
         let _ = remove_intent(&group_dir, &task.id);
         let _ = remove_progress(&group_dir, &task.id);
         let _ = crate::proposals::remove(&group_dir, &task.id);
@@ -363,6 +370,7 @@ struct Started {
     mcp_resume: bool,
     control_dir: PathBuf,
     group_dir: PathBuf,
+    workdir: Option<String>,
 }
 
 fn start_task(
@@ -372,7 +380,13 @@ fn start_task(
     offload: Option<&mut OffloadCtx<'_>>,
     task: &TaskRow,
 ) -> rusqlite::Result<()> {
-    let Some(group_dir) = ensure_dir(&cfg.volumes_root.join(&task.group_id)) else {
+    let raw_volume = task_volume_path(
+        cfg.volumes_root,
+        &task.group_id,
+        &task.assignee_bot_id,
+        task.runtime_isolation,
+    );
+    let Some(group_dir) = ensure_dir(&raw_volume) else {
         return Ok(());
     };
     let Some(control_dir) = ensure_dir(&cfg.control_root.join(&task.id)) else {
@@ -444,7 +458,7 @@ fn start_task(
     } else {
         None
     };
-    let (claimed, memory_section, route) = db.with(|conn| -> rusqlite::Result<_> {
+    let (claimed, memory_section, route, workdir) = db.with(|conn| -> rusqlite::Result<_> {
         let route = match routing {
             true => Route::On(crate::router::load(conn, &task.id)?),
             false => Route::Off,
@@ -460,8 +474,12 @@ fn start_task(
         {
             eprintln!("skills: failed to materialize scripts for task {}: {err}", task.id);
         }
+        let channel_instructions =
+            crate::group_settings::instructions_prompt_section(conn, &task.group_id)?;
+        let workdir = crate::group_settings::workdir_for(conn, &task.group_id)?;
         let section = if cfg.model.is_some() {
             system_extra(
+                channel_instructions,
                 retrieved_memories.clone(),
                 crate::skills::prompt_section(&kept_skills),
                 crate::context::summary_prompt_section(conn, &task.group_id, &task.assignee_bot_id)?,
@@ -489,10 +507,20 @@ fn start_task(
             // A fresh clock: time spent queued or blocked on a card never counts.
             crate::timeouts::start(conn, &task.id, &crate::now_rfc3339())?;
         }
-        Ok((claimed, section, route))
+        Ok((claimed, section, route, workdir))
     })?;
     if claimed == 0 {
         return Ok(());
+    }
+    if let Some(ref rel) = workdir {
+        let sub = group_dir.join(rel);
+        if let Err(err) = std::fs::create_dir_all(&sub) {
+            eprintln!(
+                "pump: create workdir {} for {}: {err}",
+                sub.display(),
+                task.id
+            );
+        }
     }
     let started = Started {
         task: task.clone(),
@@ -500,6 +528,7 @@ fn start_task(
         mcp_resume,
         control_dir,
         group_dir,
+        workdir,
     };
     let Some(model) = cfg.model else {
         return finish_start(db, sandbox, cfg, &started, None);
@@ -642,6 +671,7 @@ fn finish_start(
         mcp_resume,
         control_dir,
         group_dir,
+        workdir,
     } = started;
     let (claimed_at, mcp_resume) = (claimed_at.as_str(), *mcp_resume);
     if task.turn_hidden && !speak_on_turn(db, cfg, task, claimed_at, reply.as_ref())? {
@@ -783,6 +813,7 @@ fn finish_start(
         group_dir,
         control_dir,
         task_id: &task.id,
+        workdir: workdir.as_deref(),
     });
     if let Err(err) = started {
         eprintln!(
@@ -827,7 +858,12 @@ fn collect_task(
     let code = match phase {
         // Still going: pass on what the runner last wrote, if it changed.
         ContainerPhase::Running => {
-            let group_dir = group_volume(cfg.volumes_root, &task.group_id);
+            let group_dir = task_volume(
+                cfg.volumes_root,
+                &task.group_id,
+                &task.assignee_bot_id,
+                task.runtime_isolation,
+            );
             // A split task keeps its step progress; the runner's lines don't replace it.
             if let Some(text) = read_progress(&group_dir, &task.id).filter(|_| !task.routed) {
                 // Keep the Watchdog's hint up until the runner says something new.
@@ -859,7 +895,12 @@ fn collect_task(
         return Ok(());
     }
 
-    let group_dir = group_volume(cfg.volumes_root, &task.group_id);
+    let group_dir = task_volume(
+        cfg.volumes_root,
+        &task.group_id,
+        &task.assignee_bot_id,
+        task.runtime_isolation,
+    );
     let rel = result_rel(&task.id);
     let result_file = group_dir.join(&rel);
     // `intent` only signals "blocked"; its content is never read. Where the task
@@ -1083,11 +1124,16 @@ fn load_tasks(conn: &Connection, state: &str) -> rusqlite::Result<Vec<TaskRow>> 
         ""
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, group_id, assignee_bot_id, prompt, updated_at, briefing, get_count, turn_hidden,
-                EXISTS(SELECT 1 FROM router_plans r WHERE r.task_id = tasks.id) FROM tasks
-         WHERE state = ?1{live_only} ORDER BY created_at, id"
+        "SELECT tasks.id, tasks.group_id, tasks.assignee_bot_id, tasks.prompt, tasks.updated_at,
+                tasks.briefing, tasks.get_count, tasks.turn_hidden,
+                EXISTS(SELECT 1 FROM router_plans r WHERE r.task_id = tasks.id),
+                tr.isolation
+         FROM tasks
+         LEFT JOIN task_runtimes tr ON tr.task_id = tasks.id
+         WHERE tasks.state = ?1{live_only} ORDER BY tasks.created_at, tasks.id"
     ))?;
     let rows = stmt.query_map([state], |row| {
+        let iso_raw: Option<String> = row.get(9)?;
         Ok(TaskRow {
             id: row.get(0)?,
             group_id: row.get(1)?,
@@ -1098,6 +1144,10 @@ fn load_tasks(conn: &Connection, state: &str) -> rusqlite::Result<Vec<TaskRow>> 
             get_count: row.get(6)?,
             turn_hidden: row.get::<_, i64>(7)? != 0,
             routed: row.get::<_, i64>(8)? != 0,
+            runtime_isolation: iso_raw
+                .as_deref()
+                .map(crate::bro_runtime::isolation_from_str)
+                .unwrap_or_default(),
         })
     })?;
     rows.collect()
@@ -1112,11 +1162,12 @@ fn write_prompt(control_dir: &Path, prompt: &str) -> std::io::Result<()> {
 /// Delete `tasks/{taskId}/intent` from the volume. Missing is fine.
 /// Join the memory and skill paragraphs, in that order. Missing ones are omitted.
 fn system_extra(
+    channel_instructions: Option<String>,
     memory: Option<String>,
     skill: Option<String>,
     summary: Option<String>,
 ) -> Option<String> {
-    let parts: Vec<String> = [memory, skill, summary]
+    let parts: Vec<String> = [channel_instructions, memory, skill, summary]
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
@@ -1453,6 +1504,30 @@ fn ensure_dir(dir: &Path) -> Option<PathBuf> {
 
 pub(crate) fn group_volume(volumes_root: &Path, group_id: &str) -> PathBuf {
     let dir = volumes_root.join(group_id);
+    std::fs::canonicalize(&dir).unwrap_or(dir)
+}
+
+fn task_volume_path(
+    volumes_root: &Path,
+    group_id: &str,
+    bot_id: &str,
+    isolation: robroz_contract::RuntimeIsolation,
+) -> PathBuf {
+    match isolation {
+        robroz_contract::RuntimeIsolation::GroupShared => volumes_root.join(group_id),
+        robroz_contract::RuntimeIsolation::PerBot => {
+            volumes_root.join("_bots").join(bot_id).join(group_id)
+        }
+    }
+}
+
+pub(crate) fn task_volume(
+    volumes_root: &Path,
+    group_id: &str,
+    bot_id: &str,
+    isolation: robroz_contract::RuntimeIsolation,
+) -> PathBuf {
+    let dir = task_volume_path(volumes_root, group_id, bot_id, isolation);
     std::fs::canonicalize(&dir).unwrap_or(dir)
 }
 
