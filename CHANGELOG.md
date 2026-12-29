@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
 - Personal profile library and per-bro memories (PM decision): `scope` `user` is the personal profile library ("about me"), read by every bro and written only by a person. It holds only `kind` `profile`; `POST` / `PATCH /api/memories` with `scope` `user` and another kind returns 400 `profile_scope_kind` 「关于我只能放 profile」. Its kept and pending entries share a budget of 1,000 characters of stored `text` (Unicode scalar values, as for `memory_too_long`); a write that would exceed it returns 400 `profile_memory_full` 「关于我最多 1000 个字」 and stores nothing. `scope` `bot:<id>` memories are each bro's own. In the system prompt the profile library is its own `About the user:` block with its own 1,000-character budget, before the bro's `You remember:` block (4,000 characters, now only `bot:<assignee>`). A bro's memory proposal is always stored as `bot:<the proposing bro>`, even when it names `user` or another bro; it is not rejected. On start, once (recorded in `memory_migrations` as `split_profile_library`, no bro needed), older `scope` `user` memories whose kind is not `profile` are moved in place, keeping their id and timestamps and never copied: a `source` `bot` row whose confirm card (answered or not) names a bro that still exists becomes `bot:<that bro>` with `sourceTaskId` from the card's task, and its open card keeps pointing at it, so no card is created; a `source` `user` row, or a `bot` row with no card or whose bro is gone, becomes one `shared` memory.
@@ -102,7 +104,8 @@ Published as a pre-release. First release of robroz: a single-user, self-hosted 
 
 - Windows: an extra command-line window opens when the client starts. Leave it open; closing it also quits the client. Fixed in the next release.
 
-[Unreleased]: https://github.com/PandaQuQ/robroz/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/PandaQuQ/robroz/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/PandaQuQ/robroz/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/PandaQuQ/robroz/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/PandaQuQ/robroz/releases/tag/v0.1.1
 [0.1.0]: https://github.com/PandaQuQ/robroz/releases/tag/v0.1.0

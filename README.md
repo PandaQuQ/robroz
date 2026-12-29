@@ -123,21 +123,17 @@ Most files under `docs/` are in English. `docs/architecture.md`, `docs/memory-an
 
 ## Status
 
-The latest release is [v0.2.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.2.0), a pre-release; see [CHANGELOG.md](CHANGELOG.md). It ships the host as a Linux x86_64 tarball and the `robroz-host` and `robroz-runner` images on GHCR. The desktop and mobile clients are released from [robroz-client](https://github.com/PandaQuQ/robroz-client), which has no release yet; build the client from source against `contract-v0.3.1` or newer. `main` is the development branch after v0.2.0.
+The latest release is [v0.3.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0), a pre-release using `contract-v0.4.6`; see [CHANGELOG.md](CHANGELOG.md). It ships the host as a Linux x86_64 tarball and the `robroz-host` and `robroz-runner` images on GHCR. The desktop and mobile clients are released from [robroz-client](https://github.com/PandaQuQ/robroz-client); [robroz-client v0.3.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.3.0) is available and is built against `contract-v0.4.6`. `main` is the development branch after v0.3.0.
 
-In v0.2.0:
+In v0.3.0:
 
-- One-command install with Docker ([#197](https://github.com/PandaQuQ/robroz/pull/197), [#204](https://github.com/PandaQuQ/robroz/pull/204)); see [Installation](#installation).
-- A message that mentions no bro gets one reply instead of one from every bro ([#198](https://github.com/PandaQuQ/robroz/pull/198); `ROBROZ_SINGLE_RESPONDER=0` restores the old behaviour).
-- Bro owners and an optional bro avatar picked by the owner ([#174](https://github.com/PandaQuQ/robroz/pull/174), [#194](https://github.com/PandaQuQ/robroz/pull/194)).
-- Group member list, rename, delete and in-group search ([#195](https://github.com/PandaQuQ/robroz/pull/195)).
-- Typed status, failure and progress codes; the client turns codes into text ([#186](https://github.com/PandaQuQ/robroz/pull/186), [#189](https://github.com/PandaQuQ/robroz/pull/189)).
-- The live stream resumes from a change log after a reconnect, and status cards carry `startedAt` (`contract-v0.3.1`; [#202](https://github.com/PandaQuQ/robroz/pull/202), [#208](https://github.com/PandaQuQ/robroz/pull/208)).
-- Stdio MCP processes stay running between tasks, one per server per group ([#188](https://github.com/PandaQuQ/robroz/pull/188), [#190](https://github.com/PandaQuQ/robroz/pull/190)).
+- Conversation-scoped memory filtering, scripts attached to skills with approval summaries, and an index for the global task overview (`contract-v0.4.4`; [#268](https://github.com/PandaQuQ/robroz/pull/268), [#269](https://github.com/PandaQuQ/robroz/pull/269)).
+- Reply threads in groups and grouped image attachments (`contract-v0.4.5`; [#270](https://github.com/PandaQuQ/robroz/pull/270), [#271](https://github.com/PandaQuQ/robroz/pull/271)).
+- In-chat secret request cards (owner only, single use, never echoed or logged in plaintext), MCP proposal cards, voice transcription and compact approval cards (`contract-v0.4.6`; [#272](https://github.com/PandaQuQ/robroz/pull/272), [#273](https://github.com/PandaQuQ/robroz/pull/273)).
+- A group leader, persistent history projections and per-member read watermarks ([#264](https://github.com/PandaQuQ/robroz/pull/264), [#266](https://github.com/PandaQuQ/robroz/pull/266)).
+- Messages to a busy bro are queued, pending approvals expire via `ROBROZ_APPROVAL_TTL_SECS`, and personal profile memory is separate from per-bro memories ([#238](https://github.com/PandaQuQ/robroz/pull/238), [#241](https://github.com/PandaQuQ/robroz/pull/241), [#244](https://github.com/PandaQuQ/robroz/pull/244), [#247](https://github.com/PandaQuQ/robroz/pull/247)).
 
-Known issues are listed in the [v0.2.0 release notes](https://github.com/PandaQuQ/robroz/releases/tag/v0.2.0). Long-lived sessions that reuse one container were in the v0.2 scope but are not in v0.2.0.
-
-**Moved to v0.3:** layered memory (a short always-loaded note plus recall by relevance), a delegation tree where a parent task finishes only after its subtasks report back, and per-session approval levels with questions answered mid-turn.
+See the [v0.3.0 release notes](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0) for security changes and upgrade notes.
 
 ## Architecture
 
