@@ -18,10 +18,12 @@ use uuid::Uuid;
 
 mod approvals;
 pub mod auth;
+mod bro_runtime;
 mod bros;
 mod choices;
 mod context;
 mod cross_tasks;
+pub mod drafts;
 mod env_num;
 mod error_code;
 pub mod event_log;
@@ -29,6 +31,7 @@ mod extract;
 mod failure;
 pub(crate) mod follow_ups;
 pub mod group_projection;
+mod group_settings;
 mod groups;
 mod handoff;
 mod images;
@@ -119,6 +122,8 @@ pub struct Host {
     stream: stream::StreamConfig,
     /// Live streams open right now, against [`stream::StreamConfig::max_streams`].
     open_streams: Arc<std::sync::atomic::AtomicUsize>,
+    /// External sender for Wave 5 draft cards (`POST /api/drafts/{id}/send`).
+    draft_sender: Arc<dyn drafts::DraftSender>,
 }
 
 /// Mode 0600 on the database and its journal, so other users on the machine
@@ -171,6 +176,7 @@ impl Host {
             selector: None,
             stream: stream::StreamConfig::default(),
             open_streams: Arc::default(),
+            draft_sender: Arc::new(drafts::NoopDraftSender),
         })
     }
 
@@ -265,6 +271,12 @@ impl Host {
         self
     }
 
+    /// Configure the external sender used by `POST /api/drafts/{id}/send`.
+    pub fn with_draft_sender(mut self, sender: Arc<dyn drafts::DraftSender>) -> Self {
+        self.draft_sender = sender;
+        self
+    }
+
     /// One auto-review pass at `now`: expire approval cards whose `expiresAt`
     /// has passed (`denied` + 「审批已过期」), then review cards waiting for
     /// review. Model calls happen without the DB lock. The binary runs this
@@ -342,6 +354,7 @@ impl Host {
             selector: self.selector.clone(),
             stream: self.stream,
             open_streams: self.open_streams.clone(),
+            draft_sender: self.draft_sender.clone(),
         };
         let router = router_from(state.clone()).layer(axum::middleware::from_fn(users::identify));
         let authed = auth::require_token_with_config(
@@ -458,6 +471,7 @@ struct AppState {
     /// See [`Host::with_stream_config`].
     stream: stream::StreamConfig,
     open_streams: Arc<std::sync::atomic::AtomicUsize>,
+    draft_sender: Arc<dyn drafts::DraftSender>,
 }
 
 /// Build the host router. Opens (and creates) the SQLite file at `db_path`
@@ -484,6 +498,10 @@ fn router_from(state: AppState) -> Router {
         .route("/api/bros", post(bros::create_bro).get(bros::list_bros))
         .route("/api/bros/{id}", axum::routing::patch(bros::rename_bro))
         .route("/api/bros/{id}/dm", post(bros::open_dm))
+        .route(
+            "/api/bros/{id}/runtime",
+            get(bro_runtime::get_runtime).patch(bro_runtime::patch_runtime),
+        )
         .route("/api/groups/{id}/messages", post(post_message))
         .route("/api/groups/{id}/tasks", post(create_task))
         .route("/api/groups/{id}/say", post(say::say))
@@ -560,6 +578,17 @@ fn router_from(state: AppState) -> Router {
             get(protocol_session::get_protocol_session),
         )
         .route("/api/groups/{id}/leader", patch(groups::set_group_leader))
+        .route(
+            "/api/groups/{id}/settings",
+            get(group_settings::get_settings).patch(group_settings::patch_settings),
+        )
+        .route(
+            "/api/groups/{id}/drafts",
+            post(drafts::create_draft).get(drafts::list_drafts),
+        )
+        .route("/api/drafts/{id}", patch(drafts::patch_draft))
+        .route("/api/drafts/{id}/send", post(drafts::send_draft))
+        .route("/api/drafts/{id}/discard", post(drafts::discard_draft))
         .route(
             "/api/groups/{id}/protocol-status",
             get(groups::get_group_protocol_status),
@@ -840,6 +869,10 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     routines::migrate(conn)?;
     routine_proposals::migrate(conn)?;
     triggers::migrate(conn)?;
+    // Wave 5 (contract-v0.4.8): group settings, draft cards, per-bot runtime isolation.
+    group_settings::migrate(conn)?;
+    drafts::migrate(conn)?;
+    bro_runtime::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
     Ok(())
@@ -1787,6 +1820,8 @@ mod wave2_tests;
 mod wave3_tests;
 #[cfg(test)]
 mod wave4_tests;
+#[cfg(test)]
+mod wave5_tests;
 
 #[cfg(test)]
 mod tests {
