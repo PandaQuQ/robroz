@@ -123,17 +123,17 @@ cargo run -p robroz-host
 
 ## 状态
 
-最新的发布是 [v0.3.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0)，预发布版本，使用 `contract-v0.4.6`，见 [CHANGELOG.md](CHANGELOG.md)。它发布 host：一个 Linux x86_64 压缩包，以及 GHCR 上的 `robroz-host` 和 `robroz-runner` 镜像。桌面和手机客户端从 [robroz-client](https://github.com/PandaQuQ/robroz-client) 发布；[robroz-client v0.3.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.3.0) 已发布，基于 `contract-v0.4.6` 构建。`main` 是 v0.3.0 之后的开发分支。
+最新的发布是 [v0.4.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0)，预发布版本，使用 `contract-v0.4.7`，见 [CHANGELOG.md](CHANGELOG.md)。它发布 host：一个 Linux x86_64 压缩包，以及 GHCR 上的 `robroz-host` 和 `robroz-runner` 镜像。桌面和手机客户端从 [robroz-client](https://github.com/PandaQuQ/robroz-client) 发布；[robroz-client v0.4.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.4.0) 已发布，基于 `contract-v0.4.7` 构建。`main` 是 v0.4.0 之后的开发分支。
 
-v0.3.0 包括：
+v0.4.0 包括：
 
-- 对话级记忆筛选、技能附带脚本与审批摘要，以及全局任务总览索引（`contract-v0.4.4`；[#268](https://github.com/PandaQuQ/robroz/pull/268)、[#269](https://github.com/PandaQuQ/robroz/pull/269)）。
-- 群内主题串与成组图片附件（`contract-v0.4.5`；[#270](https://github.com/PandaQuQ/robroz/pull/270)、[#271](https://github.com/PandaQuQ/robroz/pull/271)）。
-- 聊天内密钥请求卡（仅所有者一次性填写，不回显、不记录明文日志）、MCP 安装提案卡、语音转写与精简审批卡（`contract-v0.4.6`；[#272](https://github.com/PandaQuQ/robroz/pull/272)、[#273](https://github.com/PandaQuQ/robroz/pull/273)）。
-- 群主控、持久化历史投影与成员已读水位（[#264](https://github.com/PandaQuQ/robroz/pull/264)、[#266](https://github.com/PandaQuQ/robroz/pull/266)）。
-- 向忙碌中的 bro 发消息会自动排队，待审卡片按 `ROBROZ_APPROVAL_TTL_SECS` 超时失效，个人资料与按 bro 记忆分开保存（[#238](https://github.com/PandaQuQ/robroz/pull/238)、[#241](https://github.com/PandaQuQ/robroz/pull/241)、[#244](https://github.com/PandaQuQ/robroz/pull/244)、[#247](https://github.com/PandaQuQ/robroz/pull/247)）。
+- 例行任务运行历史、立即运行一次例行任务，以及通过 `PATCH /api/schedules/{id}` 编辑例行任务（`contract-v0.4.7`；[#276](https://github.com/PandaQuQ/robroz/pull/276)、[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
+- 手动重跑处于运行状态但容器已停止的任务（[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
+- 可编辑、带修订版本的例行任务提案卡；重新发出的提案会取代旧卡（[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
+- 支持 HMAC-SHA256 签名、防重放和静默时段的 webhook 触发器（[#279](https://github.com/PandaQuQ/robroz/pull/279)）。
+- 更新依赖，修复 `url` 和 `serde_json` 的 RustSec 安全公告，并替换已撤回的 `pin-project-lite` 和 `serde` 版本（[#277](https://github.com/PandaQuQ/robroz/pull/277)、[#278](https://github.com/PandaQuQ/robroz/pull/278)）。
 
-安全变更和升级说明见 [v0.3.0 发布说明](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0)。
+安全变更和升级说明见 [v0.4.0 发布说明](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0)。
 
 ## 架构
 

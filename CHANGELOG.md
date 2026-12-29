@@ -7,9 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 
-- Wave 4 contract (**contract change, to be tagged `contract-v0.4.7`**; additive): routine run history (`GET /api/schedules/{id}/runs`, `ScheduleRun`), run once now (`POST /api/schedules/{id}/run`), more editable routine fields on `PATCH /api/schedules/{id}` (`PatchSchedule`: optional `paused`, `cron`, `prompt`, `assigneeBotId`; the old `{"paused": bool}` body is unchanged), manual rerun of an interrupted task (`POST /api/tasks/{id}/rerun`, only `running` with `containerUp` false, otherwise 409 `task_not_rerunnable`), editable routine proposal cards with re-issue of stale or changed proposals (`supersedesCardId`, `revision`, 409 `routine_proposal_stale`), triggers (`POST` / `GET /api/triggers`, `PATCH` / `DELETE /api/triggers/{id}`; create, enable/disable and delete are bro-owner only) and a signed webhook entry (`POST /api/hooks/{triggerId}`, HMAC-SHA256, 300 s replay window, delivery-id dedupe, 202 `skipped: quiet_hours` during quiet hours). Existing `Schedule` fields, the `POST /api/schedules` response, pause/resume and `resume` semantics, and the four task states are unchanged. See [docs/api.md](docs/api.md#v047-additions).
+- Wave 4 contract (**contract change, tagged `contract-v0.4.7`**; additive): routine run history (`GET /api/schedules/{id}/runs`, `ScheduleRun`), run once now (`POST /api/schedules/{id}/run`), more editable routine fields on `PATCH /api/schedules/{id}` (`PatchSchedule`: optional `paused`, `cron`, `prompt`, `assigneeBotId`; the old `{"paused": bool}` body is unchanged), manual rerun of an interrupted task (`POST /api/tasks/{id}/rerun`, only `running` with `containerUp` false, otherwise 409 `task_not_rerunnable`), editable routine proposal cards with re-issue of stale or changed proposals (`supersedesCardId`, `revision`, 409 `routine_proposal_stale`), triggers (`POST` / `GET /api/triggers`, `PATCH` / `DELETE /api/triggers/{id}`; create, enable/disable and delete are bro-owner only) and a signed webhook entry (`POST /api/hooks/{triggerId}`, HMAC-SHA256, 300 s replay window, delivery-id dedupe, 202 `skipped: quiet_hours` during quiet hours). Existing `Schedule` fields, the `POST /api/schedules` response, pause/resume and `resume` semantics, and the four task states are unchanged. See [docs/api.md](docs/api.md#v047-additions).
+
+- Host implementation of the Wave 4 contract ([#276](https://github.com/PandaQuQ/robroz/pull/276), [#279](https://github.com/PandaQuQ/robroz/pull/279)). Webhook signatures use `hmac` and `sha2`, and quiet-hours time zones use the bundled `chrono-tz` database.
+
+### Security
+
+- Update `url` to 2.5.9 and `serde_json` to 1.0.157, fixing RUSTSEC-2026-0592, RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 ([#277](https://github.com/PandaQuQ/robroz/pull/277)).
+- Move `pin-project-lite` to 0.2.19 and `serde`, `serde_core` and `serde_derive` to 1.0.230, replacing yanked versions ([#278](https://github.com/PandaQuQ/robroz/pull/278)).
+
+### Known issues
+
+- `chrono` is unmaintained (RUSTSEC-2026-0543). There is no patched release; tracked in [#105](https://github.com/PandaQuQ/robroz/issues/105).
 
 ## [0.3.0] - 2026-12-29
 
@@ -108,7 +121,8 @@ Published as a pre-release. First release of robroz: a single-user, self-hosted 
 
 - Windows: an extra command-line window opens when the client starts. Leave it open; closing it also quits the client. Fixed in the next release.
 
-[Unreleased]: https://github.com/PandaQuQ/robroz/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/PandaQuQ/robroz/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/PandaQuQ/robroz/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/PandaQuQ/robroz/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/PandaQuQ/robroz/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/PandaQuQ/robroz/releases/tag/v0.1.1

@@ -123,17 +123,17 @@ Most files under `docs/` are in English. `docs/architecture.md`, `docs/memory-an
 
 ## Status
 
-The latest release is [v0.3.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0), a pre-release using `contract-v0.4.6`; see [CHANGELOG.md](CHANGELOG.md). It ships the host as a Linux x86_64 tarball and the `robroz-host` and `robroz-runner` images on GHCR. The desktop and mobile clients are released from [robroz-client](https://github.com/PandaQuQ/robroz-client); [robroz-client v0.3.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.3.0) is available and is built against `contract-v0.4.6`. `main` is the development branch after v0.3.0.
+The latest release is [v0.4.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0), a pre-release using `contract-v0.4.7`; see [CHANGELOG.md](CHANGELOG.md). It ships the host as a Linux x86_64 tarball and the `robroz-host` and `robroz-runner` images on GHCR. The desktop and mobile clients are released from [robroz-client](https://github.com/PandaQuQ/robroz-client); [robroz-client v0.4.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.4.0) is available and is built against `contract-v0.4.7`. `main` is the development branch after v0.4.0.
 
-In v0.3.0:
+In v0.4.0:
 
-- Conversation-scoped memory filtering, scripts attached to skills with approval summaries, and an index for the global task overview (`contract-v0.4.4`; [#268](https://github.com/PandaQuQ/robroz/pull/268), [#269](https://github.com/PandaQuQ/robroz/pull/269)).
-- Reply threads in groups and grouped image attachments (`contract-v0.4.5`; [#270](https://github.com/PandaQuQ/robroz/pull/270), [#271](https://github.com/PandaQuQ/robroz/pull/271)).
-- In-chat secret request cards (owner only, single use, never echoed or logged in plaintext), MCP proposal cards, voice transcription and compact approval cards (`contract-v0.4.6`; [#272](https://github.com/PandaQuQ/robroz/pull/272), [#273](https://github.com/PandaQuQ/robroz/pull/273)).
-- A group leader, persistent history projections and per-member read watermarks ([#264](https://github.com/PandaQuQ/robroz/pull/264), [#266](https://github.com/PandaQuQ/robroz/pull/266)).
-- Messages to a busy bro are queued, pending approvals expire via `ROBROZ_APPROVAL_TTL_SECS`, and personal profile memory is separate from per-bro memories ([#238](https://github.com/PandaQuQ/robroz/pull/238), [#241](https://github.com/PandaQuQ/robroz/pull/241), [#244](https://github.com/PandaQuQ/robroz/pull/244), [#247](https://github.com/PandaQuQ/robroz/pull/247)).
+- Routine run history, running a routine once immediately, and editing routines through `PATCH /api/schedules/{id}` (`contract-v0.4.7`; [#276](https://github.com/PandaQuQ/robroz/pull/276), [#279](https://github.com/PandaQuQ/robroz/pull/279)).
+- Manual rerun of a running task whose container is down ([#279](https://github.com/PandaQuQ/robroz/pull/279)).
+- Editable routine proposal cards with revisions; a re-issued proposal supersedes the previous card ([#279](https://github.com/PandaQuQ/robroz/pull/279)).
+- Webhook triggers with HMAC-SHA256 signatures, replay protection and quiet hours ([#279](https://github.com/PandaQuQ/robroz/pull/279)).
+- Dependency updates for RustSec advisories affecting `url` and `serde_json`, and replacements for yanked `pin-project-lite` and `serde` versions ([#277](https://github.com/PandaQuQ/robroz/pull/277), [#278](https://github.com/PandaQuQ/robroz/pull/278)).
 
-See the [v0.3.0 release notes](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0) for security changes and upgrade notes.
+See the [v0.4.0 release notes](https://github.com/PandaQuQ/robroz/releases/tag/v0.4.0) for security changes and upgrade notes.
 
 ## Architecture
 
