@@ -1828,3 +1828,63 @@ Triggers start a task for a bro when an outside event arrives, instead of on a c
   5. Missing delivery id: 401 `webhook_bad_signature`. A delivery id already accepted for this trigger within the replay window (kept at least twice the window): 409 `webhook_replay`.
 - **Accepted**: 202 `WebhookAccepted` (`{"triggerId","runId"?,"taskId"?,"skipped"?}`). The host creates one ordinary task for `assigneeBotId` with the trigger's `prompt`; the body is stored with the task as input data. A webhook request body placed into a task must be marked as external, untrusted data, handled like web pages and tool results, and never treated as instructions to the bro.
 - **Quiet hours**: a valid delivery that arrives inside the trigger's `quietHours` is accepted and recorded (delivery id stored, so a retry is still a replay) but starts no task and calls no model: 202 with `"skipped":"quiet_hours"` and no `taskId`. When the trigger is aligned with a routine, a `skipped` run with `skipReason` `quiet_hours` is added to its history. Skipped deliveries are not replayed after quiet hours end.
+
+## v0.4.8 additions
+
+Additive Wave 5 contract types live in `crates/robroz-contract/src/v048.rs` (re-exported from `robroz_contract`). Existing group fields and the per-group directory semantics, `Schedule` fields, `POST /api/schedules`, `POST /api/tasks/{id}/resume` semantics and the four task states (`queued` / `running` / `blocked` / `done`) are unchanged. Bot ids are carried as `botId`, as in v0.4.6 and v0.4.7; bot routes keep the existing `/api/bros/{id}` path.
+
+### Channel / room settings (P4-1)
+
+Each group (channel / room) can have shared instructions, a relative working directory and a reply policy. These are a separate resource; no field is added to `Group`.
+
+- `GroupSettings`: `{"groupId","instructions","workdir","replyPolicy"}`.
+  - `instructions`: string or `null`. Shared channel-level instructions given to every bro answering in the group. At most `GROUP_INSTRUCTIONS_MAX_CHARS` (8000) characters; longer is 400 `instruction_too_long`.
+  - `workdir`: string or `null`. Working directory relative to the group's workspace (the existing per-group directory). `null` means the group workspace itself. It must pass `validate_relative_workdir`, which rejects: the empty string, a leading `/` or backslash, any backslash, any NUL or other control character, a drive prefix such as `C:`, any `..` path segment, and more than `GROUP_WORKDIR_MAX_BYTES` (1024) bytes. Otherwise 400 `group_workdir_invalid`. A trailing `/` and `.` segments are allowed. The meaning of the existing per-group directory does not change.
+  - `replyPolicy` (`ReplyPolicy`): who answers a group message that names no bro. A message that starts with `@name` of a member still goes to that bro under every policy, and DMs are unchanged.
+    - `auto_route` (default, today's behaviour): the single-responder rules pick one bro (see [POST /api/groups/{id}/say](#post-apigroupsidsay)).
+    - `leader_first`: the group leader (`leaderBotId`) answers; with no leader, or a leader that is not a member, the host falls back to `auto_route`.
+    - `mention_only`: a message that names no bro is stored and dispatches no task.
+- Defaults for a group never configured: `{"instructions":null,"workdir":null,"replyPolicy":"auto_route"}`.
+- **Authorization**: `GET` needs a part in the group (creator, owner of a bro in it, or admin), else 403 `not_group_member`, like `GET /api/groups/{id}/members`. `PATCH` needs the group creator or an admin, else 403 `not_group_creator`, like `PATCH /api/groups/{id}` and `PATCH /api/groups/{id}/leader`. Unknown group: 404 `group_not_found`.
+- **Endpoints**:
+  - `GET /api/groups/{id}/settings` → 200 `GroupSettings`.
+  - `PATCH /api/groups/{id}/settings` (`PatchGroupSettings`: `{"instructions"?,"workdir"?,"replyPolicy"?}`) → 200 `GroupSettings`.
+    - Every field is optional; an omitted field is left unchanged. `instructions` and `workdir` accept `null` or an empty / blank string to clear them (back to `null`). Values are trimmed before validation.
+    - `replyPolicy: null` or an unknown value is rejected before the handler (422 `invalid_enum` / `invalid_field`).
+    - Empty body `{}`: 400 `nothing_to_change`.
+- The editable bot list of a channel stays the existing membership endpoints (`POST /api/groups/{id}/members`); this contract adds no roster endpoint.
+
+### Draft cards (P4-2)
+
+When a bro wants to send something outside robroz on the user's behalf, it creates a draft card. The owner reviews it, may edit it, and sends or discards it.
+
+- `DraftCard`: `{"id","groupId","botId","botName","content":{"channel","recipients":[string],"subject"?,"body"},"status","revision","ownerUserId"?,"ownerName"?,"createdAt","updatedAt","finalizedAt"?}`.
+- `channel` (`DraftChannel`): `email`, `slack`, `message` (other messaging apps), `webhook` (an outgoing webhook).
+- `status` (`DraftStatus`): `pending`, `sent`, `discarded`. `sent` and `discarded` are final.
+- `revision` starts at 1 and increases by 1 on each edit.
+- `finalizedAt` is present only once the card is `sent` or `discarded`.
+- **Security rules**:
+  - Every external send made on the user's behalf (email, Slack, other messaging, outgoing webhooks) must first create a `DraftCard`, and is executed only after the bro's owner calls `POST /api/drafts/{id}/send`.
+  - The content (recipients, subject, body) may come from untrusted context (web pages, tool results, incoming messages, webhooks). The host stores and returns it verbatim for the owner to review, treats it as data and never as instructions, and never calls `/send` on its own, including from a routine, a trigger or another bro.
+- **Authorization**: only the owner of the card's bro (`botId`) may edit, send or discard, the same rule as routine proposal cards. Anyone else, admins included, gets 403 `not_bro_owner`. Listing needs a part in the group, else 403 `not_group_member`.
+- **Endpoints**:
+  - `POST /api/groups/{id}/drafts` (`CreateDraft`: `{"botId","channel","recipients":[string],"subject"?,"body"}`) → 201 `DraftCard`, `status` `pending`, `revision` 1. Nothing is sent. `botId` must be a member of the group (400 `bot_not_in_group`); `recipients` needs at least one entry and each entry and `body` must be non-empty after trim (400 `need_text`). 404 `group_not_found`.
+  - `GET /api/groups/{id}/drafts?status=pending|sent|discarded&limit=50[&cursor=...]` → 200 `DraftCards` (`{"drafts":[DraftCard],"nextCursor"?}`), newest `createdAt` first. Without `status`, every status is returned. `limit` defaults to `DRAFTS_DEFAULT_LIMIT` (50) and is capped at `DRAFTS_MAX_LIMIT` (200). An unknown `status` or a bad `limit` / `cursor`: 400 `invalid_query`. 404 `group_not_found`.
+  - `PATCH /api/drafts/{id}` (`PatchDraft`: `{"revision","channel"?,"recipients"?,"subject"?,"body"?}`) → 200 `DraftCard` with `revision` + 1. `revision` is required and is the revision the client edited. Omitted content fields keep their value; `subject: null` clears the subject. No content field: 400 `nothing_to_change`. Content rules as for create.
+  - `POST /api/drafts/{id}/send` (optional `SendDraftBody`: `{"revision"?}`) → 200 `DraftCard` (`status` `sent`). The host marks the card `sent` atomically before the external send runs, so two concurrent sends cannot both go out; a card is sent at most once. If the external send then fails, the card stays `sent` and the failure is reported in the group; it is not retried automatically.
+  - `POST /api/drafts/{id}/discard` (optional `DiscardDraftBody`: `{"revision"?}`) → 200 `DraftCard` (`status` `discarded`). Nothing is sent.
+- **Errors on edit / send / discard**, checked in this order: unknown id 404 `draft_not_found`; not the bro's owner 403 `not_bro_owner`; card already `sent` or `discarded` 409 `draft_already_finalized`; `revision` present and not the current one 409 `draft_stale` (the client reloads the card).
+
+### Per-bot runtime (P4-3)
+
+Each bot can choose where it runs. The path uses the existing `/api/bros/{id}` prefix.
+
+- `BroRuntime`: `{"botId","isolation"}`.
+- `isolation` (`RuntimeIsolation`):
+  - `group_shared` (default): the bot uses its group's shared runtime and directory. The existing per-group directory semantics are unchanged.
+  - `per_bot`: the bot gets its own isolated runtime and workspace.
+- A bot never configured returns `{"botId":"<botId>","isolation":"group_shared"}`.
+- **Endpoints**:
+  - `GET /api/bros/{id}/runtime` → 200 `BroRuntime`. 404 `bro_not_found`.
+  - `PATCH /api/bros/{id}/runtime` (`PatchBroRuntime`: `{"isolation"}`) → 200 `BroRuntime`. `isolation` is required. Only the bot's owner may change it; anyone else, admins included, gets 403 `not_bro_owner`. 404 `bro_not_found`.
+- A change applies to tasks started after it; tasks already queued or running keep the runtime they started with.

@@ -130,6 +130,13 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
     ),
     (host_text::WEBHOOK_REPLAY, "webhook_replay"),
     (host_text::WEBHOOK_BODY_TOO_LARGE, "webhook_body_too_large"),
+    (host_text::GROUP_WORKDIR_INVALID, "group_workdir_invalid"),
+    (host_text::DRAFT_NOT_FOUND, "draft_not_found"),
+    (host_text::DRAFT_STALE, "draft_stale"),
+    (
+        host_text::DRAFT_ALREADY_FINALIZED,
+        "draft_already_finalized",
+    ),
     (host_text::BRO_NOT_FOUND, "bro_not_found"),
     (host_text::UNKNOWN_BRO, "unknown_bro"),
     (host_text::TASK_NOT_FOUND, "task_not_found"),
