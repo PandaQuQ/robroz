@@ -123,21 +123,17 @@ cargo run -p robroz-host
 
 ## 状态
 
-最新的发布是 [v0.2.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.2.0)，预发布版本，见 [CHANGELOG.md](CHANGELOG.md)。它发布 host：一个 Linux x86_64 压缩包，以及 GHCR 上的 `robroz-host` 和 `robroz-runner` 镜像。桌面和手机客户端从 [robroz-client](https://github.com/PandaQuQ/robroz-client) 发布，该仓库尚未发布版本；请从源码构建，基于 `contract-v0.3.1` 或更新。`main` 是 v0.2.0 之后的开发分支。
+最新的发布是 [v0.3.0](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0)，预发布版本，使用 `contract-v0.4.6`，见 [CHANGELOG.md](CHANGELOG.md)。它发布 host：一个 Linux x86_64 压缩包，以及 GHCR 上的 `robroz-host` 和 `robroz-runner` 镜像。桌面和手机客户端从 [robroz-client](https://github.com/PandaQuQ/robroz-client) 发布；[robroz-client v0.3.0](https://github.com/PandaQuQ/robroz-client/releases/tag/v0.3.0) 已发布，基于 `contract-v0.4.6` 构建。`main` 是 v0.3.0 之后的开发分支。
 
-v0.2.0 包括：
+v0.3.0 包括：
 
-- 用 Docker 一条命令安装（[#197](https://github.com/PandaQuQ/robroz/pull/197)、[#204](https://github.com/PandaQuQ/robroz/pull/204)），见[安装](#安装)。
-- 没有点名任何 bro 的消息只得到一条回复，不再每个 bro 都回（[#198](https://github.com/PandaQuQ/robroz/pull/198)；`ROBROZ_SINGLE_RESPONDER=0` 恢复旧行为）。
-- bro 主人，以及主人选择的可选 bro 头像（[#174](https://github.com/PandaQuQ/robroz/pull/174)、[#194](https://github.com/PandaQuQ/robroz/pull/194)）。
-- 群成员列表、改名、删群和群内搜索（[#195](https://github.com/PandaQuQ/robroz/pull/195)）。
-- 状态、失败和进度用编码表示，客户端把编码转成文字（[#186](https://github.com/PandaQuQ/robroz/pull/186)、[#189](https://github.com/PandaQuQ/robroz/pull/189)）。
-- 事件流断线后按变更日志续上，状态卡带 `startedAt`（`contract-v0.3.1`；[#202](https://github.com/PandaQuQ/robroz/pull/202)、[#208](https://github.com/PandaQuQ/robroz/pull/208)）。
-- stdio MCP 进程在任务之间保持运行，每个群每个 server 一个（[#188](https://github.com/PandaQuQ/robroz/pull/188)、[#190](https://github.com/PandaQuQ/robroz/pull/190)）。
+- 对话级记忆筛选、技能附带脚本与审批摘要，以及全局任务总览索引（`contract-v0.4.4`；[#268](https://github.com/PandaQuQ/robroz/pull/268)、[#269](https://github.com/PandaQuQ/robroz/pull/269)）。
+- 群内主题串与成组图片附件（`contract-v0.4.5`；[#270](https://github.com/PandaQuQ/robroz/pull/270)、[#271](https://github.com/PandaQuQ/robroz/pull/271)）。
+- 聊天内密钥请求卡（仅所有者一次性填写，不回显、不记录明文日志）、MCP 安装提案卡、语音转写与精简审批卡（`contract-v0.4.6`；[#272](https://github.com/PandaQuQ/robroz/pull/272)、[#273](https://github.com/PandaQuQ/robroz/pull/273)）。
+- 群主控、持久化历史投影与成员已读水位（[#264](https://github.com/PandaQuQ/robroz/pull/264)、[#266](https://github.com/PandaQuQ/robroz/pull/266)）。
+- 向忙碌中的 bro 发消息会自动排队，待审卡片按 `ROBROZ_APPROVAL_TTL_SECS` 超时失效，个人资料与按 bro 记忆分开保存（[#238](https://github.com/PandaQuQ/robroz/pull/238)、[#241](https://github.com/PandaQuQ/robroz/pull/241)、[#244](https://github.com/PandaQuQ/robroz/pull/244)、[#247](https://github.com/PandaQuQ/robroz/pull/247)）。
 
-已知问题见 [v0.2.0 发布说明](https://github.com/PandaQuQ/robroz/releases/tag/v0.2.0)。长会话复用同一个容器原本在 v0.2 范围里，但没有进入 v0.2.0。
-
-**已调整至 v0.3：** 分层记忆（常驻一份短笔记，其余按相关度召回）；派活树，子任务都交回后上游任务才算完成；会话级审批档位，以及回合中途提问、答完接着跑。
+安全变更和升级说明见 [v0.3.0 发布说明](https://github.com/PandaQuQ/robroz/releases/tag/v0.3.0)。
 
 ## 架构
 
