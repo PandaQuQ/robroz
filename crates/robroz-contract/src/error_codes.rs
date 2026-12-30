@@ -144,6 +144,8 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
     (host_text::NOT_TOKEN_OWNER, "not_token_owner"),
     (host_text::TOKEN_LIMIT_REACHED, "token_limit_reached"),
     (host_text::BRO_NOT_FOUND, "bro_not_found"),
+    (host_text::BRO_HAS_ACTIVE_TASKS, "bro_has_active_tasks"),
+    (host_text::BRO_DESCRIPTION_TOO_LONG, "bro_description_too_long"),
     (host_text::UNKNOWN_BRO, "unknown_bro"),
     (host_text::TASK_NOT_FOUND, "task_not_found"),
     (host_text::APPROVAL_NOT_FOUND, "approval_not_found"),

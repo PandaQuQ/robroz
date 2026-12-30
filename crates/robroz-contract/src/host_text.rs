@@ -181,6 +181,10 @@ pub const NOT_TOKEN_OWNER: &str = "只能管理自己的令牌";
 pub const TOKEN_LIMIT_REACHED: &str = "有效令牌数量已达上限";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
+/// The bro has queued or running tasks and cannot be deleted (`contract-v0.4.11`, 409).
+pub const BRO_HAS_ACTIVE_TASKS: &str = "bro 还有排队中或运行中的任务";
+/// The bro description is longer than 500 characters (`contract-v0.4.11`, 400).
+pub const BRO_DESCRIPTION_TOO_LONG: &str = "bro 简介不能超过 500 个字符";
 /// Memory scope names a bro that does not exist.
 pub const UNKNOWN_BRO: &str = "这个 bro 不存在";
 /// Task id does not exist.
@@ -504,6 +508,8 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("NOT_TOKEN_OWNER", NOT_TOKEN_OWNER),
     ("TOKEN_LIMIT_REACHED", TOKEN_LIMIT_REACHED),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
+    ("BRO_HAS_ACTIVE_TASKS", BRO_HAS_ACTIVE_TASKS),
+    ("BRO_DESCRIPTION_TOO_LONG", BRO_DESCRIPTION_TOO_LONG),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),
     ("APPROVAL_NOT_FOUND", APPROVAL_NOT_FOUND),
