@@ -595,7 +595,7 @@ fn a_v0_1_database_migrates_and_its_data_stays_visible() {
         let (_, bros) = h.call(None, "GET", "/api/bros", None).await;
         assert_eq!(
             bros["bros"],
-            json!([{ "id": "bot-ada", "name": "Ada", "dmGroupId": "dm-ada", "ownerUserId": BOOTSTRAP_ADMIN_ID }])
+            json!([{ "id": "bot-ada", "name": "Ada", "dmGroupId": "dm-ada", "ownerUserId": BOOTSTRAP_ADMIN_ID, "pinned": false, "hidden": false }])
         );
         let (status, _) = h.call(None, "POST", "/api/bros/bot-ada/dm", Some(json!({}))).await;
         assert_eq!(status, StatusCode::OK, "the old DM is reused");

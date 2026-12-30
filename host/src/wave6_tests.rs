@@ -1029,3 +1029,6 @@ async fn unique_user_name_collision_through_http_is_409() {
 
 #[path = "wave6_self_tests.rs"]
 mod self_tests;
+
+#[path = "wave6_bro_contacts_tests.rs"]
+mod bro_contacts;

@@ -514,7 +514,22 @@ fn router_from(state: AppState) -> Router {
         )
         .route("/api/groups/{id}/search", get(groups::search_group))
         .route("/api/bros", post(bros::create_bro).get(bros::list_bros))
-        .route("/api/bros/{id}", axum::routing::patch(bros::rename_bro))
+        .route("/api/bros/prefs", get(bros::list_prefs))
+        .route("/api/bros/pause-all", post(bros::pause_all))
+        .route("/api/bros/resume-all", post(bros::resume_all))
+        .route(
+            "/api/bros/{id}",
+            get(bros::get_bro)
+                .patch(bros::rename_bro)
+                .delete(bros::delete_bro),
+        )
+        .route(
+            "/api/bros/{id}/prefs",
+            axum::routing::patch(bros::patch_prefs),
+        )
+        .route("/api/bros/{id}/pause", post(bros::pause_bro))
+        .route("/api/bros/{id}/resume", post(bros::resume_bro))
+        .route("/api/bros/{id}/copy", post(bros::copy_bro))
         .route("/api/bros/{id}/dm", post(bros::open_dm))
         .route(
             "/api/bros/{id}/runtime",
@@ -959,7 +974,11 @@ async fn list_groups(State(state): State<AppState>) -> Response {
     let conn = lock_db(&state);
     let result = (|| {
         let mut stmt = conn.prepare(
-            "SELECT id, name, tenant_id, created_by, dm_bot_id IS NOT NULL FROM groups WHERE tenant_id = ?1 ORDER BY created_at, rowid",
+            "SELECT g.id, g.name, g.tenant_id, g.created_by, g.dm_bot_id IS NOT NULL
+             FROM groups g
+             LEFT JOIN bots b ON b.id = g.dm_bot_id
+             WHERE g.tenant_id = ?1 AND (g.dm_bot_id IS NULL OR b.deleted_at IS NULL)
+             ORDER BY g.created_at, g.rowid",
         )?;
         let rows = stmt.query_map([TENANT_ID], |row| {
             Ok(Group {
@@ -1029,21 +1048,36 @@ async fn add_member(
             robroz_contract::host_text::NEED_NAME,
         );
     }
+    if robroz_contract::is_reserved_bro_id(bot_id) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            robroz_contract::host_text::BRO_ID_RESERVED,
+        );
+    }
 
     let conn = lock_db(&state);
-    let result = (|| {
+    enum AddMemberErr {
+        NoGroup,
+        BroDeleted,
+        DmOneBro,
+        NotOwner((Option<String>, Option<String>)),
+    }
+    let result: rusqlite::Result<Result<(bool, String), AddMemberErr>> = (|| {
         let tx = conn.unchecked_transaction()?;
         if !group_exists(&tx, &group_id)? {
-            return Ok(None);
+            return Ok(Err(AddMemberErr::NoGroup));
+        }
+        if bros::is_deleted(&tx, bot_id)? {
+            return Ok(Err(AddMemberErr::BroDeleted));
         }
         // A private chat keeps exactly its one bro.
         if bros::dm_bot(&tx, &group_id)?.is_some_and(|owner| owner != bot_id) {
-            return Ok(Some(Err(None)));
+            return Ok(Err(AddMemberErr::DmOneBro));
         }
         // Only the owner adds an existing bro to a group; a new id becomes
         // a bro owned by the caller.
         if bros::owned_by(&tx, bot_id, &user)? == Some(false) {
-            return Ok(Some(Err(Some(users::owner_of(&tx, bot_id)?))));
+            return Ok(Err(AddMemberErr::NotOwner(users::owner_of(&tx, bot_id)?)));
         }
         tx.execute(
             "INSERT OR IGNORE INTO bots (id, tenant_id, name, owner_user_id) VALUES (?1, ?2, ?3, ?4)",
@@ -1058,20 +1092,24 @@ async fn add_member(
                 row.get(0)
             })?;
         tx.commit()?;
-        Ok(Some(Ok((inserted > 0, stored_name))))
+        Ok(Ok((inserted > 0, stored_name)))
     })();
     drop(conn);
 
     match result {
-        Ok(None) => error_response(
+        Ok(Err(AddMemberErr::NoGroup)) => error_response(
             StatusCode::NOT_FOUND,
             robroz_contract::host_text::GROUP_NOT_FOUND,
         ),
-        Ok(Some(Err(None))) => {
+        Ok(Err(AddMemberErr::BroDeleted)) => error_response(
+            StatusCode::NOT_FOUND,
+            robroz_contract::host_text::BRO_NOT_FOUND,
+        ),
+        Ok(Err(AddMemberErr::DmOneBro)) => {
             error_response(StatusCode::CONFLICT, robroz_contract::host_text::DM_ONE_BRO)
         }
-        Ok(Some(Err(Some(owner)))) => bros::not_owner(owner),
-        Ok(Some(Ok((created, stored_name)))) => {
+        Ok(Err(AddMemberErr::NotOwner(owner))) => bros::not_owner(owner),
+        Ok(Ok((created, stored_name))) => {
             let status = if created {
                 StatusCode::CREATED
             } else {
@@ -1190,6 +1228,12 @@ async fn create_task(
                 robroz_contract::host_text::GROUP_NOT_FOUND,
             )));
         }
+        if bros::is_deleted(&conn, assignee)? {
+            return Ok(Err(error_response(
+                StatusCode::NOT_FOUND,
+                robroz_contract::host_text::BRO_NOT_FOUND,
+            )));
+        }
         let member: i64 = conn.query_row(
             "SELECT COUNT(*) FROM memberships WHERE group_id = ?1 AND bot_id = ?2",
             params![group_id, assignee],
@@ -1199,6 +1243,12 @@ async fn create_task(
             return Ok(Err(error_response(
                 StatusCode::BAD_REQUEST,
                 robroz_contract::host_text::BOT_NOT_IN_GROUP,
+            )));
+        }
+        if bros::is_paused(&conn, assignee)? {
+            return Ok(Err(error_response(
+                StatusCode::CONFLICT,
+                robroz_contract::host_text::BRO_PAUSED,
             )));
         }
         let id = new_id();
@@ -1324,17 +1374,18 @@ async fn rerun_task(
 ) -> Response {
     let conn = lock_db(&state);
     let found = conn.query_row(
-        "SELECT state, container_up, COALESCE(rerun_count, 0) FROM tasks WHERE id = ?1",
+        "SELECT state, container_up, COALESCE(rerun_count, 0), assignee_bot_id FROM tasks WHERE id = ?1",
         [&task_id],
         |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
             ))
         },
     );
-    let (state_str, container_up_int, rerun_count) = match found {
+    let (state_str, container_up_int, rerun_count, assignee_bot_id) = match found {
         Ok(row) => row,
         Err(rusqlite::Error::QueryReturnedNoRows) => {
             return error_response(
@@ -1356,6 +1407,23 @@ async fn rerun_task(
             StatusCode::CONFLICT,
             robroz_contract::host_text::TASK_NOT_RERUNNABLE,
         );
+    }
+    match bros::is_deleted(&conn, &assignee_bot_id) {
+        Ok(true) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                robroz_contract::host_text::BRO_NOT_FOUND,
+            );
+        }
+        Ok(false) => {}
+        Err(err) => return db_error(err),
+    }
+    match bros::is_paused(&conn, &assignee_bot_id) {
+        Ok(true) => {
+            return error_response(StatusCode::CONFLICT, robroz_contract::host_text::BRO_PAUSED);
+        }
+        Ok(false) => {}
+        Err(err) => return db_error(err),
     }
 
     let next_count = (rerun_count.max(0) as u32).saturating_add(1);
@@ -1406,6 +1474,12 @@ async fn create_schedule(
             return Ok(Err(error_response(
                 StatusCode::NOT_FOUND,
                 robroz_contract::host_text::GROUP_NOT_FOUND,
+            )));
+        }
+        if bros::is_deleted(&conn, &assignee)? {
+            return Ok(Err(error_response(
+                StatusCode::NOT_FOUND,
+                robroz_contract::host_text::BRO_NOT_FOUND,
             )));
         }
         let member: i64 = conn.query_row(
@@ -1680,7 +1754,7 @@ pub(crate) fn group_cards_with_threads(
                         SELECT 1 FROM approvals a
                         WHERE a.task_id = t.id AND a.intent_hash = t.intent_hash AND a.decision IS NULL
                     ),
-                    t.progress, t.progress_data, t.failure_data, t.started_at
+                    t.progress, t.progress_data, t.failure_data, t.started_at, t.canceled_reason
              FROM tasks t
              JOIN bots b ON b.id = t.assignee_bot_id
              WHERE {} = ?1 AND t.turn_hidden = 0{}",
@@ -1743,7 +1817,7 @@ pub(crate) fn group_cards_with_threads(
                     progress_code,
                     progress_params,
                     started_at: row.get(12)?,
-                    canceled_reason: None,
+                    canceled_reason: row.get(13)?,
                 },
             })
         })?;

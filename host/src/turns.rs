@@ -95,7 +95,8 @@ pub fn is_silent(reply: &str) -> bool {
 fn members(conn: &Connection, group_id: &str) -> rusqlite::Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare(
         "SELECT b.id, b.name FROM memberships m JOIN bots b ON b.id = m.bot_id
-         WHERE m.group_id = ?1 ORDER BY m.rowid",
+         WHERE m.group_id = ?1 AND b.paused_at IS NULL AND b.deleted_at IS NULL
+         ORDER BY m.rowid",
     )?;
     let rows = stmt.query_map([group_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
@@ -426,7 +427,8 @@ fn start(
     }
     let member: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM memberships m JOIN bots b ON b.id = m.bot_id
-                       WHERE m.group_id = ?1 AND m.bot_id = ?2)",
+                       WHERE m.group_id = ?1 AND m.bot_id = ?2
+                         AND b.paused_at IS NULL AND b.deleted_at IS NULL)",
         params![turn.group_id, turn.bot_id],
         |r| r.get(0),
     )?;

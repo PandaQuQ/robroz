@@ -471,6 +471,38 @@ pub(crate) async fn run_now(
             };
 
             let tx = conn.unchecked_transaction()?;
+            if crate::bros::is_deleted(&tx, &entry.schedule.assignee_bot_id)? {
+                return Ok(Err((StatusCode::NOT_FOUND, host_text::BRO_NOT_FOUND)));
+            }
+            if crate::bros::is_paused(&tx, &entry.schedule.assignee_bot_id)? {
+                let now = now_rfc3339();
+                let run_id = record_run(
+                    &tx,
+                    &schedule_id,
+                    None,
+                    ScheduleRunSource::Manual,
+                    ScheduleRunStatus::Skipped,
+                    &now,
+                    Some(&now),
+                    None,
+                    Some(robroz_contract::SCHEDULE_RUN_SKIP_BOT_PAUSED),
+                    None,
+                )?;
+                tx.commit()?;
+                let run = ScheduleRun {
+                    id: run_id,
+                    schedule_id,
+                    task_id: None,
+                    source: ScheduleRunSource::Manual,
+                    status: ScheduleRunStatus::Skipped,
+                    started_at: now.clone(),
+                    finished_at: Some(now),
+                    failure_code: None,
+                    skip_reason: Some(robroz_contract::SCHEDULE_RUN_SKIP_BOT_PAUSED.to_string()),
+                    trigger_id: None,
+                };
+                return Ok(Ok(RunScheduleNowResponse { run, task_id: None }));
+            }
             let prev_active = match &entry.schedule.last_task_id {
                 Some(task_id) => schedule::last_task_is_live(&tx, task_id)?,
                 None => false,

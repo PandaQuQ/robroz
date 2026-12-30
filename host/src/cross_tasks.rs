@@ -132,7 +132,8 @@ pub(crate) async fn list_tasks(
         }
         let sql = format!(
             "SELECT t.id, t.group_id, g.name, g.dm_bot_id IS NOT NULL,
-                    t.assignee_bot_id, b.name, t.state, t.prompt, t.created_at, t.updated_at
+                    t.assignee_bot_id, b.name, t.state, t.prompt, t.created_at, t.updated_at,
+                    t.canceled_reason
              FROM tasks t
              JOIN groups g ON g.id = t.group_id
              JOIN bots b ON b.id = t.assignee_bot_id
@@ -186,7 +187,7 @@ pub(crate) async fn list_tasks(
                 created_at: row.get(8)?,
                 updated_at: row.get(9)?,
                 deep_link,
-                canceled_reason: None,
+                canceled_reason: row.get(10)?,
             });
         }
         let next_cursor = if has_more {

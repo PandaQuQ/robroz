@@ -167,7 +167,9 @@ impl IpNet {
                     None => 32,
                 };
                 if prefix > 32 {
-                    return Err(format!("ROBROZ_TRUSTED_PROXIES IPv4 前缀超出 32: {trimmed}"));
+                    return Err(format!(
+                        "ROBROZ_TRUSTED_PROXIES IPv4 前缀超出 32: {trimmed}"
+                    ));
                 }
                 let mask = if prefix == 0 {
                     0
@@ -187,7 +189,9 @@ impl IpNet {
                     None => 128,
                 };
                 if prefix > 128 {
-                    return Err(format!("ROBROZ_TRUSTED_PROXIES IPv6 前缀超出 128: {trimmed}"));
+                    return Err(format!(
+                        "ROBROZ_TRUSTED_PROXIES IPv6 前缀超出 128: {trimmed}"
+                    ));
                 }
                 let mask = if prefix == 0 {
                     0
@@ -302,7 +306,10 @@ impl AuthRateLimiter {
     /// Returns `Some(retry_after_secs)` if `bucket` has already reached `max_failures`
     /// within the active sliding window.
     pub fn check_limited(&self, bucket: IpBucket, now: Instant) -> Option<u64> {
-        let mut map = self.buckets.lock().expect("auth rate limiter lock poisoned");
+        let mut map = self
+            .buckets
+            .lock()
+            .expect("auth rate limiter lock poisoned");
         let entries = map.get_mut(&bucket)?;
         prune_expired(entries, now, self.window);
         if entries.is_empty() {
@@ -319,7 +326,10 @@ impl AuthRateLimiter {
     /// Record one failed bearer-token attempt. Returns `Some(retry_after_secs)` if this
     /// failure pushes `bucket` over `max_failures`, or `None` if it is still within limit.
     pub fn record_failure(&self, bucket: IpBucket, now: Instant) -> Option<u64> {
-        let mut map = self.buckets.lock().expect("auth rate limiter lock poisoned");
+        let mut map = self
+            .buckets
+            .lock()
+            .expect("auth rate limiter lock poisoned");
         if !map.contains_key(&bucket) && map.len() >= MAX_TRACKED_BUCKETS {
             // First drop fully expired buckets; if still full, drop the stalest bucket.
             map.retain(|_, q| {
@@ -573,10 +583,7 @@ mod tests {
     fn xff_is_ignored_without_trusted_proxies_and_honored_only_from_trusted_peer() {
         let peer: IpAddr = "10.0.0.5".parse().unwrap();
         let none = TrustedProxies::default();
-        assert_eq!(
-            resolve_client_ip(peer, Some("198.51.100.7"), &none),
-            peer
-        );
+        assert_eq!(resolve_client_ip(peer, Some("198.51.100.7"), &none), peer);
 
         let trusted = TrustedProxies::parse("10.0.0.0/24, 2001:db8:1::/64").unwrap();
         assert_eq!(
@@ -601,8 +608,12 @@ mod tests {
         let t0 = Instant::now();
 
         assert!(limiter.record_failure(bucket, t0).is_none());
-        assert!(limiter.record_failure(bucket, t0 + Duration::from_secs(1)).is_none());
-        assert!(limiter.record_failure(bucket, t0 + Duration::from_secs(2)).is_none());
+        assert!(limiter
+            .record_failure(bucket, t0 + Duration::from_secs(1))
+            .is_none());
+        assert!(limiter
+            .record_failure(bucket, t0 + Duration::from_secs(2))
+            .is_none());
         // 3 failures reached -> check_limited now returns Retry-After (~28s).
         let retry = limiter
             .check_limited(bucket, t0 + Duration::from_secs(2))
@@ -687,15 +698,21 @@ mod tests {
         let v6_2 = addr("[2001:db8:cafe:1::2]:50002");
         let v6_other = addr("[2001:db8:cafe:2::1]:50003");
         assert_eq!(
-            send_req(&app, v6_1, Some("Bearer bad"), None).await.status(),
+            send_req(&app, v6_1, Some("Bearer bad"), None)
+                .await
+                .status(),
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            send_req(&app, v6_2, Some("Bearer bad"), None).await.status(),
+            send_req(&app, v6_2, Some("Bearer bad"), None)
+                .await
+                .status(),
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
-            send_req(&app, v6_1, Some("Bearer bad"), None).await.status(),
+            send_req(&app, v6_1, Some("Bearer bad"), None)
+                .await
+                .status(),
             StatusCode::TOO_MANY_REQUESTS
         );
         assert_eq!(
