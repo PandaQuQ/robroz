@@ -1743,6 +1743,7 @@ pub(crate) fn group_cards_with_threads(
                     progress_code,
                     progress_params,
                     started_at: row.get(12)?,
+                    canceled_reason: None,
                 },
             })
         })?;
