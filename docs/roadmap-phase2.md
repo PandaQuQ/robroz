@@ -105,9 +105,9 @@ crate 名固定为：`robroz-skin-macos`（Liquid Glass）、`robroz-skin-fluent
 
 ## Wave 6 待办
 
-- **按用户发 token 的接口（host）**：host 目前没有按用户签发令牌的接口，`PATCH /api/groups/{id}/settings` 的 403 `not_group_creator` 只有单元测试覆盖。补上这个接口后，加一条端到端验证：非群创建者改频道设置返回 403 `not_group_creator`。
-- **iced 无障碍桥接（客户端）**：iced 0.14 没有接系统屏幕阅读器，客户端控件上的无障碍标注（例如草稿过期后「确认发送」「编辑」的「不可用」）系统读屏软件读不到。要单独做一层桥接，让这些标注能被读出来。
-- **用户自己管理 token（host）**：`contract-v0.4.9`（`robroz#288`）的 token 接口只限 admin 调用。`docs/accounts-design.md` 的权限表里「Manage own tokens」是 admin 和普通用户都可以，这一项要让普通用户自己创建、查看、吊销自己的 token，不能碰别人的。
+- **按用户发 token 的接口（host）**（`contract-v0.4.9`：host 已完成，`robroz#290` `47a891c1`，含 `not_group_creator` 端到端测试；客户端 admin token 管理页进行中）：host 目前没有按用户签发令牌的接口，`PATCH /api/groups/{id}/settings` 的 403 `not_group_creator` 只有单元测试覆盖。补上这个接口后，加一条端到端验证：非群创建者改频道设置返回 403 `not_group_creator`。
+- **iced 无障碍桥接（客户端）**：iced 0.14 没有接系统屏幕阅读器，客户端控件上的无障碍标注（例如草稿过期后「确认发送」「编辑」的「不可用」）系统读屏软件读不到。要单独做一层桥接，让这些标注能被读出来。同一层要补上 Fluent 皮肤（`robroz-client#67`）的近似项：iced 只能画单层 2px 焦点边，分不出键盘焦点和鼠标点击，做不出 Fluent 的双层焦点环。
+- **用户自己管理 token（host）**（`contract-v0.4.10`：host 已完成，`robroz#293` `8491b27d`；客户端「我的 token」自助页进行中）：`contract-v0.4.9`（`robroz#288`）的 token 接口只限 admin 调用。`docs/accounts-design.md` 的权限表里「Manage own tokens」是 admin 和普通用户都可以，这一项要让普通用户自己创建、查看、吊销自己的 token，不能碰别人的。
 
 ## 不做 / 待定
 
