@@ -33,7 +33,7 @@ Main tables, by what they hold:
 | Memories and skills | `memories`, `skills`, `group_skills` (which skills are enabled in which group), `memory_migrations` (one-time memory migrations already run) |
 | Settings | `settings` (model and search settings, including their keys) |
 | MCP | `mcp_servers` (including secrets), `group_mcp` (which servers are enabled in which group) |
-| Web Push | `push_subscriptions`, plus the sending state `push_pending`, `push_seen_events`, `push_coalesce_state`, `push_rate_log` |
+| Web Push | `push_subscriptions`, plus the sending state `push_pending`, `push_seen_events`, `push_coalesce_state`, `push_rate_log`, and `push_meta` (the fingerprint of the current VAPID public key) |
 | Read position and live stream | `group_reads`, `group_changes`, `event_log_meta` |
 | Housekeeping | `container_reaps` (containers of deleted tasks still to be stopped), `group_tombstones` (names of deleted groups) |
 
@@ -122,6 +122,8 @@ There is no automatic backup in the code. Back up by hand, and always before an 
 Do not copy the database file alone while the host is running.
 
 **Back up the Web Push key, encrypted only.** Include `vapid-private.key` in every backup, but only in an encrypted backup. Do not leave it out: browser push subscriptions are tied to this key, so a restore without it gives the host a new key and every existing subscription stops working. Restore the key together with the database it was backed up with.
+
+On every start the host compares the SHA-256 fingerprint of the current VAPID public key with the one stored in `push_meta`. If they differ, the key has changed: in one transaction the host deletes every push subscription, every pending notification and the coalescing state, stores the new fingerprint, and writes one `warn:` line to stderr with the number of rows deleted and the first 8 characters of the old and new fingerprints, never key material. Browsers then have to subscribe again. On the first start with Web Push, the host only stores the fingerprint and deletes nothing.
 
 **Back up the folders too.** Copy `groups/` (`ROBROZ_VOLUMES`) and `control/` (`ROBROZ_CONTROL`) together with the database, so delivery paths and task files still match. With the Docker install, copying `<install dir>/data` covers all three and the Web Push key, so that copy must go into an encrypted backup. The API token is in `<install dir>/secrets/robroz_token`; back it up separately if you want to keep it.
 
