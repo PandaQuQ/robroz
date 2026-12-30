@@ -2423,3 +2423,161 @@ Reused: 401 `token_rejected`, 404 `group_not_found`, 403 `not_group_member`, 400
 | 11 | After an answer, the card is pushed again with the same `id`. An old client reading `/events` (full and `?since=`) and SSE replaces the original card in place; there is one card with that `id`, at the same position, on each path. |
 | 12 | Follow-up: an answer without `followUp`, or with `followUp: true`, starts one follow-up turn for the posting bro in the same group and thread, with the chosen options in its prompt. A concurrent or repeated answer starts no second one. `followUp: false` records the answer and starts none. A non-boolean `followUp` is 400 `bad_request` and records nothing. |
 | 13 | Paused bro: an answer is recorded and returns 200; no follow-up task or queued turn is created; the response and the re-pushed event carry `followUpSkipped: "bro_paused"`, also on later reads. Resuming the bro does not start it. Otherwise `followUpSkipped` is absent. |
+
+## v0.4.15 additions
+
+Standard Web Push for the PWA web client. Add-only: no existing field, route, event or error changes. Types are in `crates/robroz-contract/src/v0415.rs`; the contract crate gains no dependency.
+
+### Protocol and VAPID keys
+
+- The host uses standard Web Push (RFC 8030), authenticated with VAPID (RFC 8292, ES256). Every message is encrypted as RFC 8291 specifies, with `Content-Encoding: aes128gcm`. The host never sends an unencrypted payload.
+- The host generates its own VAPID P-256 key pair on first use and keeps it across restarts, so existing subscriptions remain valid. Only the public key is exposed. The private key is never returned by any endpoint and never written to logs, errors or events.
+- Existing endpoints and events are unchanged. A client that does not know v0.4.15 keeps working, and push delivery happens outside the event stream.
+
+### Deployment and browsers
+
+- **Same origin only.** The PWA and its service worker are served from the same origin as the host API. CORS stays off: the host adds no `Access-Control-Allow-*` headers. Web Push requires a secure context, HTTPS or localhost.
+- **iOS and iPadOS.** Web Push works only on iOS/iPadOS 16.4 or later, and only after the user adds the PWA to the Home Screen and opens it from there. In an ordinary Safari tab the Push API is not available for this purpose. The client asks for notification permission from a user action.
+- **Revocation by the browser.** The browser or the user can revoke notification permission or expire a subscription at any time. The push service then answers 404 or 410, and the host deletes that subscription. The client should compare the browser's current subscription with the host when the PWA opens and register again if permission is still granted. When the user signs out, the client deletes its subscription on the host and unsubscribes the browser.
+
+### Endpoints
+
+#### GET /api/push/vapid-public-key
+
+Authenticated. 200 `VapidPublicKey`: `{"publicKey":"…"}`. `publicKey` is the 87-character unpadded base64url encoding of the 65-byte uncompressed P-256 point, which the client passes as `applicationServerKey`. The response is `Cache-Control: no-store`.
+
+The key itself is not secret, but this endpoint requires authentication because only a signed-in user needs it, and requiring it avoids adding an anonymous endpoint that identifies the host. The client is same-origin and already authenticated before it subscribes.
+
+#### POST /api/me/push-subscriptions
+
+Body `CreatePushSubscription`, the JSON returned by the browser's `PushSubscription.toJSON()`:
+
+```json
+{"endpoint":"https://fcm.googleapis.com/fcm/send/…","expirationTime":null,
+ "keys":{"p256dh":"…","auth":"…"}}
+```
+
+- `expirationTime` is optional and may be `null`. Otherwise it is milliseconds since the Unix epoch and must be in the future. The host deletes a subscription once that time has passed and sends it nothing.
+- `keys.p256dh` is base64url of a 65-byte uncompressed point (first byte `0x04`); the host also checks that the point lies on P-256. `keys.auth` is base64url of 16 bytes. Correct `=` padding is accepted.
+- Unknown fields, such as `userId`, are rejected. The owner is always the authenticated caller; the env admin token and open loopback act as `local-admin`.
+- Idempotent on the exact `endpoint`. A new endpoint returns 201 `PushSubscriptionInfo`. The same user's existing endpoint returns 200 with the same `id` and `createdAt`, and stores the submitted keys and expiration. It also binds the subscription to the token used for this latest registration.
+- An endpoint already registered by another user returns 409 `push_subscription_conflict` and changes nothing. The client then unsubscribes that browser subscription, creates a new one and registers it.
+- **Cap:** at most `PUSH_SUBSCRIPTIONS_PER_USER_MAX` (10) subscriptions per user, across all tokens. A new endpoint at the cap returns 409 `push_subscription_limit_reached`; an existing endpoint can still be updated. The check and insert are atomic.
+- **Token binding (recommended).** Each subscription is bound to the per-user token that registered it. Revoking that token deletes its subscriptions; an expired token's subscriptions are deleted as well. The host checks the binding again immediately before each send. A subscription registered with the env admin token or on open loopback is bound to `local-admin` and to that authentication mode; the host stores a fingerprint of the env token, not the token, and deletes those subscriptions when the env token changes or is removed, or when the mode changes.
+- The endpoint and keys are secrets. The host never returns, logs or puts them in events.
+
+#### GET /api/me/push-subscriptions
+
+200 `PushSubscriptions`: `{"subscriptions":[PushSubscriptionInfo]}`, only the caller's own subscriptions across all of the caller's tokens, newest first. Each item has only `id`, `createdAt`, `lastSuccessAt` (omitted until the push service first accepts a message) and `endpointHost`. `endpointHost` is `***.` plus the last two DNS labels, for example `***.mozilla.com`, with no scheme, port, path or query.
+
+#### DELETE /api/me/push-subscriptions/{id}
+
+Deletes the caller's subscription and returns 204. Repeating the request, or deleting an id that does not exist, also returns 204. The id of another user's subscription returns 404 `push_subscription_not_found`, admins included, and deletes nothing.
+
+### Endpoint validation and SSRF
+
+`validate_push_endpoint` checks, in order:
+
+1. At most `PUSH_ENDPOINT_MAX` (2048) bytes: otherwise 400 `push_endpoint_too_long`.
+2. Printable ASCII only, beginning with `https://`; no whitespace, backslash, fragment, user info or percent-encoding in the authority; no port other than 443; a syntactically valid host name without a trailing dot. Otherwise 400 `push_endpoint_invalid`.
+3. The host must be a DNS name with at least two labels. IPv4 and IPv6 literals, alternative numeric forms (decimal, hexadecimal, shortened), single-label names, and the suffixes `localhost`, `local`, `localdomain`, `internal`, `intranet`, `lan`, `home`, `corp`, `arpa`, `test`, `invalid`, `example` and `onion` return 400 `push_endpoint_forbidden`.
+
+For every send and retry, the host resolves the name and refuses the send if any resolved address is loopback, private, link-local, unique-local, multicast, unspecified, shared, or an IPv4-mapped form of such an address. It connects only to an address it checked, verifies TLS, does not use a proxy that would skip this check, and does not follow redirects.
+
+### Which events send a push
+
+All four kinds are sent by default to every subscription of the recipient. Per-subscription preferences are deferred to the backlog.
+
+| `kind` | Trigger, once per new card | Recipient |
+| --- | --- | --- |
+| `approval_needed` | An approval card or a memory/skill confirm card is issued and waits for a decision | The user who may answer it: the bro's owner. Cards without a group, such as settings cards, send no push |
+| `delegation_approval` | An approval card issued by a delegated child task | The owner of the delegated bro, the same user who answers that card. It is sent as this kind instead of `approval_needed` |
+| `option_board` | An option board is posted and waits for an answer | The owner of the bro that posted it |
+| `delivery` | A new delivery, bro reply or gallery card | Users who have a part in the group: its creator and the owners of its current bros. In a DM, only the DM's user. An admin who neither created the group nor owns a bro in it receives nothing |
+
+- The host checks the recipient's access to the group when creating the push and again before sending.
+- Cards still in auto-review, auto-approved cards, hidden turns and silent replies send nothing. An `approval_reminder` sends no separate push.
+- Updates to an existing card, such as answering, expiring or re-pushing after an answer, send nothing. A replay after reconnect sends nothing new.
+- People's messages, status changes, queue changes and `delegation` events themselves send nothing.
+
+### Payload
+
+The decrypted payload is exactly:
+
+```json
+{"v":1,"kind":"approval_needed","title":"需要你审批","groupName":"项目组","groupId":"…","eventId":"…"}
+```
+
+| Field | Required | Rule |
+| --- | --- | --- |
+| `v` | yes | `1` |
+| `kind` | yes | `approval_needed`, `delegation_approval`, `option_board` or `delivery` |
+| `title` | yes | Fixed text for the kind, at most `PUSH_TITLE_MAX` (40) characters: `需要你审批`, `委派任务需要你审批`, `选项板等待你选择`, `有新的回复` |
+| `groupName` | yes | The group's name, control characters replaced by spaces, trimmed, at most `PUSH_GROUP_NAME_MAX` (64) characters including the final `…` when cut; `群组` if empty |
+| `groupId` | yes | 1 to `PUSH_ID_MAX` (128) bytes of ASCII letters, digits, `-`, `_`, `:` or `.`. If the group id does not fit, no push is sent |
+| `eventId` | no | Same rule as `groupId`; omitted when unknown or invalid |
+
+The serialized payload is at most `PUSH_PAYLOAD_MAX_BYTES` (1024) bytes. No other field may appear: no task id, thread id, bro name, user name, token, message, summary, question, prompt or URL. The service worker opens the same-origin PWA and navigates with `groupId` and `eventId`; the host checks access again when the client loads the data.
+
+**Why there is no content.** Notifications appear on lock screens, shared devices and in the operating system's notification history. RFC 8291 protects the payload from the push service in transit, but not what the device displays or stores afterwards. This also keeps secrets, private conversations and attachments out of a third-party delivery path. Content stays on the host and is read only by an authenticated client. The group name itself is still visible on the device, which is the minimum needed to tell notifications apart.
+
+### Delivery semantics
+
+- **Headers:** `Content-Encoding: aes128gcm`, `Authorization: vapid t=…, k=…`, `TTL` and `Urgency`.
+  - `approval_needed`, `delegation_approval` and `option_board`: `TTL: 3600` (1 hour), `Urgency: high`.
+  - `delivery`: `TTL: 900` (15 minutes), `Urgency: normal`.
+  - The host sets an RFC 8030 `Topic` to a hash of the subscription id, group id and kind, so the push service replaces an older undelivered message of the same kind. The topic contains no readable id.
+- **Responses (`push_response_action`):** 2xx records `lastSuccessAt`. 404 or 410 deletes the subscription. 429, 5xx and network errors retry at most `PUSH_RETRIES_MAX` (2) times, honouring `Retry-After`, and only while the message is within its TTL. Any other status, including a redirect, drops that message and keeps the subscription.
+- **Coalescing:** per subscription, group and kind. The first event sends immediately. During the next `PUSH_COALESCE_SECS` (30) seconds, later events replace one pending notification with the latest; at the end of the window the host sends that one. Before sending a pending notification, the host drops it if the approval or option board has already been answered or expired.
+- **Rate limit:** at most `PUSH_USER_RATE_PER_MINUTE` (30) push messages per user per minute, counting every subscription and retry. Further messages in that minute are dropped; the events remain available in the conversation.
+- **Live SSE:** an ordinary `delivery` push is suppressed for a subscription only when the token bound to that subscription has a live SSE stream for the same group. Other subscriptions of the same user still receive it, so an open desktop does not silence the user's phone. Approvals, delegation approvals and option boards are always pushed, because they block or wait for the user.
+- Push sending is asynchronous and best effort. A push failure never fails or delays the operation that created the event. Logs name the subscription id and status or reason only.
+
+### Validation order (v0.4.15)
+
+- `GET /api/push/vapid-public-key` and `GET /api/me/push-subscriptions`: 401 `token_rejected`; 403 `push_user_record_missing` (the host has no record of the caller's user); 200.
+- `POST /api/me/push-subscriptions`:
+  1. 401 `token_rejected`.
+  2. 403 `push_user_record_missing`.
+  3. 400 `bad_request` for malformed JSON or unknown fields (framework rejections keep their existing codes); then `validate` order: `push_endpoint_too_long`, `push_endpoint_invalid` or `push_endpoint_forbidden`; `push_keys_invalid` (including a point not on P-256); `push_expiration_invalid`.
+  4. 409 `push_subscription_conflict` if another user owns the endpoint; 409 `push_subscription_limit_reached` if a new endpoint would exceed the cap.
+  5. 201 new, or 200 updated.
+- `DELETE /api/me/push-subscriptions/{id}`: 401 `token_rejected`; 404 `push_subscription_not_found` (another user's subscription); 403 `push_user_record_missing`; 204.
+
+### Error codes (v0.4.15)
+
+New:
+
+- 400 `push_endpoint_too_long`, 400 `push_endpoint_invalid`, 400 `push_endpoint_forbidden`, 400 `push_keys_invalid`, 400 `push_expiration_invalid`
+- 403 `push_user_record_missing`
+- 404 `push_subscription_not_found`
+- 409 `push_subscription_conflict`, 409 `push_subscription_limit_reached`
+
+Reused: 401 `token_rejected`, 400 `bad_request`.
+
+### Decisions (v0.4.15)
+
+1. Standard Web Push with host-held VAPID keys and RFC 8291 encryption; same-origin only, CORS off (Leader).
+2. The public-key endpoint requires authentication.
+3. Subscriptions belong to the token's user and are bound to that token; revoking the token removes them. Recommended; pending Leader confirmation.
+4. At most 10 subscriptions per user; an endpoint owned by another user is a conflict, not a transfer.
+5. Four default kinds and no per-subscription preferences in this version.
+6. Only ordinary delivery pushes are suppressed by a live SSE stream of the same token and group.
+
+### Required tests (host, v0.4.15)
+
+| # | Test |
+| --- | --- |
+| 1 | All four endpoints return 401 `token_rejected` without authentication. An authenticated caller without a user record gets 403 `push_user_record_missing`. |
+| 2 | The VAPID public key is stable across restarts; no response, error or captured log contains the private key, a full endpoint or subscription keys. |
+| 3 | A new subscription returns 201; repeating it returns 200 with the same id and updates keys; the 11th new subscription returns 409 `push_subscription_limit_reached`, while updating an existing one still works; concurrent registrations cannot exceed 10. |
+| 4 | Ownership: user A cannot list or delete user B's subscriptions and admins have no exception; deleting another user's id returns 404; deleting one's own id and repeating it both return 204; registering another user's endpoint returns 409. |
+| 5 | Revoking or expiring a per-user token removes the subscriptions bound to it and leaves the user's other subscriptions; no push is sent to a removed subscription. |
+| 6 | Endpoint and key validation: HTTP, IP literals, localhost, private names, oversized endpoints, invalid keys and past expiration return their 400 codes. A public DNS name resolving to a private or loopback address is not contacted, and redirects are not followed. |
+| 7 | Validation order: 401 before other errors; 403 for a missing user record before body errors; 400 before 409; DELETE of another user's id follows 401 → 404 → 403. |
+| 8 | Triggers: each of the four kinds reaches only its recipients; approvals of a delegated task reach the delegated bro's owner as `delegation_approval`; card updates, approval reminders, hidden turns and human messages send nothing; a user who lost access receives nothing. |
+| 9 | A test push service decrypts the RFC 8291 aes128gcm message and verifies the VAPID JWT; the payload has only the specified fields and none of the event content. |
+| 10 | Push service responses: 2xx sets `lastSuccessAt`; 404 and 410 delete the subscription; 429 and 5xx retry at most twice; other errors keep it. TTL and Urgency headers match the kind. |
+| 11 | Coalescing and rate limit: several events of one kind in one group within 30 seconds send the first and one final notification; a pending notification for an already answered card is dropped; the per-user limit drops messages beyond 30 per minute. |
+| 12 | Live SSE: a delivery is not pushed to a subscription whose token has a live stream for that group, but is pushed to the same user's subscription on another token; approvals are pushed either way. |
+| 13 | Group `/events`, SSE and thread responses are unchanged, and responses to push endpoints contain no CORS headers. |

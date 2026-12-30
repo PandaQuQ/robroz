@@ -214,6 +214,33 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         host_text::OPTION_BOARD_ANSWER_INVALID,
         "option_board_answer_invalid",
     ),
+    (host_text::PUSH_ENDPOINT_TOO_LONG, "push_endpoint_too_long"),
+    (host_text::PUSH_ENDPOINT_INVALID, "push_endpoint_invalid"),
+    (
+        host_text::PUSH_ENDPOINT_FORBIDDEN,
+        "push_endpoint_forbidden",
+    ),
+    (host_text::PUSH_KEYS_INVALID, "push_keys_invalid"),
+    (
+        host_text::PUSH_EXPIRATION_INVALID,
+        "push_expiration_invalid",
+    ),
+    (
+        host_text::PUSH_SUBSCRIPTION_NOT_FOUND,
+        "push_subscription_not_found",
+    ),
+    (
+        host_text::PUSH_SUBSCRIPTION_CONFLICT,
+        "push_subscription_conflict",
+    ),
+    (
+        host_text::PUSH_SUBSCRIPTION_LIMIT_REACHED,
+        "push_subscription_limit_reached",
+    ),
+    (
+        host_text::PUSH_USER_RECORD_MISSING,
+        "push_user_record_missing",
+    ),
     (host_text::BRO_ID_RESERVED, "bro_id_reserved"),
     (host_text::UNKNOWN_BRO, "unknown_bro"),
     (host_text::TASK_NOT_FOUND, "task_not_found"),
