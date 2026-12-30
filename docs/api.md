@@ -2461,9 +2461,9 @@ Body `CreatePushSubscription`, the JSON returned by the browser's `PushSubscript
 - `keys.p256dh` is base64url of a 65-byte uncompressed point (first byte `0x04`); the host also checks that the point lies on P-256. `keys.auth` is base64url of 16 bytes. Correct `=` padding is accepted.
 - Unknown fields, such as `userId`, are rejected. The owner is always the authenticated caller; the env admin token and open loopback act as `local-admin`.
 - Idempotent on the exact `endpoint`. A new endpoint returns 201 `PushSubscriptionInfo`. The same user's existing endpoint returns 200 with the same `id` and `createdAt`, and stores the submitted keys and expiration. It also binds the subscription to the token used for this latest registration.
-- An endpoint already registered by another user returns 409 `push_subscription_conflict` and changes nothing. The client then unsubscribes that browser subscription, creates a new one and registers it.
+- An endpoint already registered by another user returns 409 `push_subscription_conflict` and changes nothing. Ownership is never transferred to another user. The client then unsubscribes that browser subscription, creates a new one and registers it.
 - **Cap:** at most `PUSH_SUBSCRIPTIONS_PER_USER_MAX` (10) subscriptions per user, across all tokens. A new endpoint at the cap returns 409 `push_subscription_limit_reached`; an existing endpoint can still be updated. The check and insert are atomic.
-- **Token binding (recommended).** Each subscription is bound to the per-user token that registered it. Revoking that token deletes its subscriptions; an expired token's subscriptions are deleted as well. The host checks the binding again immediately before each send. A subscription registered with the env admin token or on open loopback is bound to `local-admin` and to that authentication mode; the host stores a fingerprint of the env token, not the token, and deletes those subscriptions when the env token changes or is removed, or when the mode changes.
+- **Token binding.** Each subscription is bound to the per-user token that registered it. Revoking that token deletes its subscriptions; an expired token's subscriptions are deleted as well. The host checks the binding again immediately before each send. The env admin token (acting as `local-admin`) cannot be revoked, so a subscription it registered is bound to `local-admin` and is deleted manually with `DELETE /api/me/push-subscriptions/{id}`; changing or removing the env admin token does not delete it. The only automatic removal of such a subscription is when the push service returns 404 or 410, or when the subscription's own `expirationTime` passes. Open loopback without an env token follows the same rule as `local-admin`. Another user who registers the same endpoint still gets 409 `push_subscription_conflict`.
 - The endpoint and keys are secrets. The host never returns, logs or puts them in events.
 
 #### GET /api/me/push-subscriptions
@@ -2482,11 +2482,40 @@ Deletes the caller's subscription and returns 204. Repeating the request, or del
 2. Printable ASCII only, beginning with `https://`; no whitespace, backslash, fragment, user info or percent-encoding in the authority; no port other than 443; a syntactically valid host name without a trailing dot. Otherwise 400 `push_endpoint_invalid`.
 3. The host must be a DNS name with at least two labels. IPv4 and IPv6 literals, alternative numeric forms (decimal, hexadecimal, shortened), single-label names, and the suffixes `localhost`, `local`, `localdomain`, `internal`, `intranet`, `lan`, `home`, `corp`, `arpa`, `test`, `invalid`, `example` and `onion` return 400 `push_endpoint_forbidden`.
 
-For every send and retry, the host resolves the name and refuses the send if any resolved address is loopback, private, link-local, unique-local, multicast, unspecified, shared, or an IPv4-mapped form of such an address. It connects only to an address it checked, verifies TLS, does not use a proxy that would skip this check, and does not follow redirects.
+**Address check at registration and before every send.** At registration, the host resolves the endpoint's DNS name and returns 400 `push_endpoint_forbidden` if any answer is blocked. A DNS failure or an empty answer at registration also returns 400 `push_endpoint_forbidden`. Before **every** send, including retries and delayed coalesced sends, the host resolves the name again and does not reuse an earlier result. If DNS fails, returns no address, or returns any blocked address, mixed with public ones or not, the host does not send. This defends against DNS rebinding, even though registration already checked the address. A blocked send keeps the subscription and logs only the subscription id and a reason code.
+
+The host classifies addresses with `classify_push_address` and a whole DNS answer with `push_resolved_addresses_allowed`. Blocked ranges:
+
+| Range | Class |
+| --- | --- |
+| `0.0.0.0/8` | IPv4 "this network", including unspecified `0.0.0.0` |
+| `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` | IPv4 private |
+| `100.64.0.0/10` | IPv4 shared address space (carrier-grade NAT) |
+| `127.0.0.0/8` | IPv4 loopback |
+| `169.254.0.0/16` | IPv4 link-local, including cloud metadata `169.254.169.254` |
+| `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24` | IPv4 special-purpose, documentation and benchmarking |
+| `224.0.0.0/4` | IPv4 multicast |
+| `240.0.0.0/4` | IPv4 reserved, including broadcast `255.255.255.255` |
+| `::/128` | IPv6 unspecified |
+| `::1/128` | IPv6 loopback |
+| `::ffff:0:0/96` | IPv4-mapped IPv6; the whole range is blocked, whatever IPv4 address it contains |
+| `::/96`, `::ffff:0:0:0/96` | deprecated IPv4-compatible and IPv4-translated IPv6 |
+| `64:ff9b::/96`, `64:ff9b:1::/48` | NAT64 translation prefixes |
+| `100::/64` | IPv6 discard-only |
+| `2001::/23` | IPv6 special-purpose, including Teredo `2001::/32` |
+| `2001:db8::/32`, `3fff::/20` | IPv6 documentation |
+| `2002::/16` | 6to4 |
+| `5f00::/16` | segment-routing SIDs |
+| `fc00::/7` | IPv6 unique local (ULA) |
+| `fe80::/10` | IPv6 link-local |
+| `ff00::/8` | IPv6 multicast |
+| every other IPv6 address outside `2000::/3` | reserved, including deprecated site-local `fec0::/10` |
+
+The host connects only to an address it checked for that send, with TLS verification for the original host name. It does not use a proxy that would skip this check and does not follow redirects.
 
 ### Which events send a push
 
-All four kinds are sent by default to every subscription of the recipient. Per-subscription preferences are deferred to the backlog.
+All four kinds are sent by default to every subscription of the recipient. Per-subscription preferences are in the backlog and are not part of v0.4.15.
 
 | `kind` | Trigger, once per new card | Recipient |
 | --- | --- | --- |
@@ -2517,7 +2546,11 @@ The decrypted payload is exactly:
 | `groupId` | yes | 1 to `PUSH_ID_MAX` (128) bytes of ASCII letters, digits, `-`, `_`, `:` or `.`. If the group id does not fit, no push is sent |
 | `eventId` | no | Same rule as `groupId`; omitted when unknown or invalid |
 
-The serialized payload is at most `PUSH_PAYLOAD_MAX_BYTES` (1024) bytes. No other field may appear: no task id, thread id, bro name, user name, token, message, summary, question, prompt or URL. The service worker opens the same-origin PWA and navigates with `groupId` and `eventId`; the host checks access again when the client loads the data.
+The serialized payload is at most `PUSH_PAYLOAD_MAX_BYTES` (1024) bytes. No other field may appear: no task id, thread id, bro name, user name, token, message, summary, question, prompt or URL.
+
+**Encryption is mandatory.** The host MUST encrypt the entire payload per RFC 8291, using the `aes128gcm` content coding of RFC 8188, with the subscription's `keys.p256dh` and `keys.auth`, and send `Content-Encoding: aes128gcm`. This applies to every field of the payload, so the push service cannot see `groupName` or any other payload field. If encryption fails, the host sends nothing; it never falls back to an unencrypted payload.
+
+The service worker opens the same-origin PWA and navigates with `groupId` and `eventId`; the host checks access again when the client loads the data.
 
 **Why there is no content.** Notifications appear on lock screens, shared devices and in the operating system's notification history. RFC 8291 protects the payload from the push service in transit, but not what the device displays or stores afterwards. This also keeps secrets, private conversations and attachments out of a third-party delivery path. Content stays on the host and is read only by an authenticated client. The group name itself is still visible on the device, which is the minimum needed to tell notifications apart.
 
@@ -2527,10 +2560,10 @@ The serialized payload is at most `PUSH_PAYLOAD_MAX_BYTES` (1024) bytes. No othe
   - `approval_needed`, `delegation_approval` and `option_board`: `TTL: 3600` (1 hour), `Urgency: high`.
   - `delivery`: `TTL: 900` (15 minutes), `Urgency: normal`.
   - The host sets an RFC 8030 `Topic` to a hash of the subscription id, group id and kind, so the push service replaces an older undelivered message of the same kind. The topic contains no readable id.
-- **Responses (`push_response_action`):** 2xx records `lastSuccessAt`. 404 or 410 deletes the subscription. 429, 5xx and network errors retry at most `PUSH_RETRIES_MAX` (2) times, honouring `Retry-After`, and only while the message is within its TTL. Any other status, including a redirect, drops that message and keeps the subscription.
+- **Responses (`push_response_action`):** 2xx records `lastSuccessAt`. If the push service returns **404 or 410**, on the first attempt or on a retry, the host MUST automatically delete that subscription and discard its pending notifications; the host does not retry that message. This applies to every subscription, including those registered by the env admin token. 429, 5xx and network errors retry at most `PUSH_RETRIES_MAX` (2) times, honouring `Retry-After`, and only while the message is within its TTL. Any other status, including a redirect, drops that message and keeps the subscription.
 - **Coalescing:** per subscription, group and kind. The first event sends immediately. During the next `PUSH_COALESCE_SECS` (30) seconds, later events replace one pending notification with the latest; at the end of the window the host sends that one. Before sending a pending notification, the host drops it if the approval or option board has already been answered or expired.
-- **Rate limit:** at most `PUSH_USER_RATE_PER_MINUTE` (30) push messages per user per minute, counting every subscription and retry. Further messages in that minute are dropped; the events remain available in the conversation.
-- **Live SSE:** an ordinary `delivery` push is suppressed for a subscription only when the token bound to that subscription has a live SSE stream for the same group. Other subscriptions of the same user still receive it, so an open desktop does not silence the user's phone. Approvals, delegation approvals and option boards are always pushed, because they block or wait for the user.
+- **Rate limit:** at most `PUSH_USER_RATE_PER_MINUTE` (30) push messages per user per minute for `delivery` and `option_board` combined, counting every subscription and retry. Further messages of these two kinds in that minute are dropped; the events remain available in the conversation. **`approval_needed` and `delegation_approval` are exempt:** they are only coalesced by the 30-second window and are never dropped by the per-minute cap, including their retries. Exempt messages do not count toward the cap (`push_rate_limit_allows`). The existing rule still applies that a coalesced notification is discarded when its approval card was answered or expired before sending.
+- **Live SSE:** an ordinary `delivery` push is suppressed for a subscription only when the token bound to that subscription has a live SSE stream for the same group. Other subscriptions of the same user still receive it, so an open desktop does not silence the user's phone. Only ordinary `delivery` pushes are suppressed; approvals, delegation approvals and option boards are always pushed, because they block or wait for the user.
 - Push sending is asynchronous and best effort. A push failure never fails or delays the operation that created the event. Logs name the subscription id and status or reason only.
 
 ### Validation order (v0.4.15)
@@ -2539,7 +2572,7 @@ The serialized payload is at most `PUSH_PAYLOAD_MAX_BYTES` (1024) bytes. No othe
 - `POST /api/me/push-subscriptions`:
   1. 401 `token_rejected`.
   2. 403 `push_user_record_missing`.
-  3. 400 `bad_request` for malformed JSON or unknown fields (framework rejections keep their existing codes); then `validate` order: `push_endpoint_too_long`, `push_endpoint_invalid` or `push_endpoint_forbidden`; `push_keys_invalid` (including a point not on P-256); `push_expiration_invalid`.
+  3. 400 `bad_request` for malformed JSON or unknown fields (framework rejections keep their existing codes); then `validate` order: `push_endpoint_too_long`, `push_endpoint_invalid` or `push_endpoint_forbidden`; `push_keys_invalid` (including a point not on P-256); `push_expiration_invalid`. After these checks, the host resolves DNS; a blocked, failed or empty answer returns 400 `push_endpoint_forbidden`.
   4. 409 `push_subscription_conflict` if another user owns the endpoint; 409 `push_subscription_limit_reached` if a new endpoint would exceed the cap.
   5. 201 new, or 200 updated.
 - `DELETE /api/me/push-subscriptions/{id}`: 401 `token_rejected`; 404 `push_subscription_not_found` (another user's subscription); 403 `push_user_record_missing`; 204.
@@ -2557,12 +2590,16 @@ Reused: 401 `token_rejected`, 400 `bad_request`.
 
 ### Decisions (v0.4.15)
 
-1. Standard Web Push with host-held VAPID keys and RFC 8291 encryption; same-origin only, CORS off (Leader).
-2. The public-key endpoint requires authentication.
-3. Subscriptions belong to the token's user and are bound to that token; revoking the token removes them. Recommended; pending Leader confirmation.
-4. At most 10 subscriptions per user; an endpoint owned by another user is a conflict, not a transfer.
-5. Four default kinds and no per-subscription preferences in this version.
-6. Only ordinary delivery pushes are suppressed by a live SSE stream of the same token and group.
+1. Standard Web Push with host-held VAPID keys and RFC 8291 encryption; same-origin only, CORS off (Leader). The public-key endpoint requires authentication.
+2. A subscription belongs to the token's user and is bound to the token that registered it; revoking that token deletes its subscriptions. The env admin token (`local-admin`) cannot be revoked, so its subscriptions are deleted manually with `DELETE` (apart from automatic removal when the browser subscription itself is gone or expired).
+3. An endpoint already registered by another user returns 409 `push_subscription_conflict`; ownership is never transferred.
+4. Only ordinary `delivery` pushes are suppressed, and only for the subscription whose token has a live SSE stream for that group.
+5. Four default kinds: `approval_needed`, `delegation_approval`, `option_board` and `delivery`. Per-subscription preferences are in the backlog.
+6. An admin who is not the group creator and has no bro in the group gets no delivery pushes from it.
+7. Limits: 10 subscriptions per user, 30 seconds of coalescing, and 30 pushes per user per minute. `approval_needed` and `delegation_approval` are exempt from the per-minute cap: they are coalesced only and never dropped by that cap.
+8. DNS is resolved and checked at registration and again before every send; blocked address ranges are listed above.
+9. A 404 or 410 from the push service automatically deletes the subscription.
+10. Every payload is encrypted per RFC 8291 with RFC 8188 `aes128gcm`.
 
 ### Required tests (host, v0.4.15)
 
@@ -2571,13 +2608,14 @@ Reused: 401 `token_rejected`, 400 `bad_request`.
 | 1 | All four endpoints return 401 `token_rejected` without authentication. An authenticated caller without a user record gets 403 `push_user_record_missing`. |
 | 2 | The VAPID public key is stable across restarts; no response, error or captured log contains the private key, a full endpoint or subscription keys. |
 | 3 | A new subscription returns 201; repeating it returns 200 with the same id and updates keys; the 11th new subscription returns 409 `push_subscription_limit_reached`, while updating an existing one still works; concurrent registrations cannot exceed 10. |
-| 4 | Ownership: user A cannot list or delete user B's subscriptions and admins have no exception; deleting another user's id returns 404; deleting one's own id and repeating it both return 204; registering another user's endpoint returns 409. |
-| 5 | Revoking or expiring a per-user token removes the subscriptions bound to it and leaves the user's other subscriptions; no push is sent to a removed subscription. |
+| 4 | Ownership: user A cannot list or delete user B's subscriptions and admins have no exception; deleting another user's id returns 404; deleting one's own id and repeating it both return 204; registering another user's endpoint returns 409 `push_subscription_conflict` and leaves the owner, id and keys unchanged. |
+| 5 | Revoking or expiring a per-user token removes the subscriptions bound to it and leaves the user's other subscriptions; no push is sent to a removed subscription. A subscription registered by the env admin token remains after restart and after the env token changes, and is removed by `DELETE /api/me/push-subscriptions/{id}`. |
 | 6 | Endpoint and key validation: HTTP, IP literals, localhost, private names, oversized endpoints, invalid keys and past expiration return their 400 codes. A public DNS name resolving to a private or loopback address is not contacted, and redirects are not followed. |
 | 7 | Validation order: 401 before other errors; 403 for a missing user record before body errors; 400 before 409; DELETE of another user's id follows 401 → 404 → 403. |
-| 8 | Triggers: each of the four kinds reaches only its recipients; approvals of a delegated task reach the delegated bro's owner as `delegation_approval`; card updates, approval reminders, hidden turns and human messages send nothing; a user who lost access receives nothing. |
-| 9 | A test push service decrypts the RFC 8291 aes128gcm message and verifies the VAPID JWT; the payload has only the specified fields and none of the event content. |
-| 10 | Push service responses: 2xx sets `lastSuccessAt`; 404 and 410 delete the subscription; 429 and 5xx retry at most twice; other errors keep it. TTL and Urgency headers match the kind. |
-| 11 | Coalescing and rate limit: several events of one kind in one group within 30 seconds send the first and one final notification; a pending notification for an already answered card is dropped; the per-user limit drops messages beyond 30 per minute. |
-| 12 | Live SSE: a delivery is not pushed to a subscription whose token has a live stream for that group, but is pushed to the same user's subscription on another token; approvals are pushed either way. |
+| 8 | Triggers: each of the four kinds reaches only its recipients; approvals of a delegated task reach the delegated bro's owner as `delegation_approval`; an admin who is not the group creator and has no bro in the group receives no delivery push; card updates, approval reminders, hidden turns and human messages send nothing; a user who lost access receives nothing. |
+| 9 | A test push service decrypts the RFC 8291 aes128gcm message and verifies the VAPID JWT; the payload has only the specified fields and none of the event content. The request has `Content-Encoding: aes128gcm`, and neither the raw body nor the headers contain `groupName` or any other plaintext payload field. If encryption fails, nothing is sent. |
+| 10 | Push service responses: 2xx sets `lastSuccessAt`; 404 and 410, on the first attempt or a retry, automatically delete the subscription and its pending notifications, including a subscription registered by the env admin token; 429 and 5xx retry at most twice; other errors keep it. TTL and Urgency headers match the kind. |
+| 11 | Coalescing and rate limit: several events of one kind in one group within 30 seconds send the first and one final notification; a pending notification for an already answered card is dropped; the per-user limit drops `delivery` and `option_board` messages beyond 30 per minute, while `approval_needed` and `delegation_approval` messages beyond that limit are still sent after coalescing and do not count toward it. |
+| 12 | Live SSE: a delivery is not pushed to a subscription whose token has a live stream for that group, but is pushed to the same user's subscription on another token; approvals, delegation approvals and option boards are pushed either way; a live stream of the same token for another group does not suppress a delivery. |
 | 13 | Group `/events`, SSE and thread responses are unchanged, and responses to push endpoints contain no CORS headers. |
+| 14 | DNS rebinding: register an endpoint whose name resolves to a public address; then change DNS to each blocked class (IPv4 private, loopback, link-local; IPv6 ULA, link-local, loopback, multicast, unspecified; IPv4-mapped) and to a mix of public and private addresses. The host resolves DNS again before every send and retry, sends nothing, and keeps the subscription. A DNS change between the first attempt and a retry is also detected. Registration with a blocked DNS answer returns 400 `push_endpoint_forbidden`. |

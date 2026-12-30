@@ -36,7 +36,7 @@ pub const PUSH_ACTION_TTL_SECS: u32 = 3600;
 pub const PUSH_DELIVERY_TTL_SECS: u32 = 900;
 /// Coalescing window per subscription, group and kind, in seconds.
 pub const PUSH_COALESCE_SECS: u32 = 30;
-/// Most push messages sent to one user in one minute.
+/// Most non-exempt push messages (`delivery`, `option_board`) sent to one user in one minute.
 pub const PUSH_USER_RATE_PER_MINUTE: usize = 30;
 /// Retries after the first attempt, for 429, 5xx and network failures.
 pub const PUSH_RETRIES_MAX: u32 = 2;
@@ -456,6 +456,133 @@ pub fn push_should_send(kind: PushKind, same_token_live_stream_for_group: bool) 
     !(kind == PushKind::Delivery && same_token_live_stream_for_group)
 }
 
+/// Classification of a resolved push-service address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushAddressClass {
+    /// Allowed destination.
+    Public,
+    /// 0.0.0.0/8 or ::/128.
+    Unspecified,
+    /// RFC 1918 private IPv4.
+    Private,
+    /// 100.64.0.0/10 shared address space.
+    Shared,
+    Loopback,
+    LinkLocal,
+    /// IPv6 fc00::/7.
+    UniqueLocal,
+    Multicast,
+    /// Any IPv4-mapped IPv6 address, ::ffff:0:0/96.
+    Ipv4Mapped,
+    /// Other special-purpose, documentation, reserved or translation ranges.
+    Reserved,
+}
+
+/// Blocked IPv4 ranges as (network, prefix length, class).
+pub const PUSH_BLOCKED_IPV4: [(std::net::Ipv4Addr, u8, PushAddressClass); 15] = {
+    use std::net::Ipv4Addr as A;
+    use PushAddressClass as C;
+    [
+        (A::new(0, 0, 0, 0), 8, C::Unspecified),
+        (A::new(10, 0, 0, 0), 8, C::Private),
+        (A::new(100, 64, 0, 0), 10, C::Shared),
+        (A::new(127, 0, 0, 0), 8, C::Loopback),
+        (A::new(169, 254, 0, 0), 16, C::LinkLocal),
+        (A::new(172, 16, 0, 0), 12, C::Private),
+        (A::new(192, 0, 0, 0), 24, C::Reserved),
+        (A::new(192, 0, 2, 0), 24, C::Reserved),
+        (A::new(192, 88, 99, 0), 24, C::Reserved),
+        (A::new(192, 168, 0, 0), 16, C::Private),
+        (A::new(198, 18, 0, 0), 15, C::Reserved),
+        (A::new(198, 51, 100, 0), 24, C::Reserved),
+        (A::new(203, 0, 113, 0), 24, C::Reserved),
+        (A::new(224, 0, 0, 0), 4, C::Multicast),
+        (A::new(240, 0, 0, 0), 4, C::Reserved),
+    ]
+};
+
+/// Blocked IPv6 ranges as (network, prefix length, class), checked in order.
+/// Any IPv6 address outside 2000::/3 that matches none of these is also
+/// blocked as [`PushAddressClass::Reserved`].
+pub const PUSH_BLOCKED_IPV6: [(std::net::Ipv6Addr, u8, PushAddressClass); 16] = {
+    use std::net::Ipv6Addr as A;
+    use PushAddressClass as C;
+    [
+        (A::new(0, 0, 0, 0, 0, 0, 0, 0), 128, C::Unspecified),
+        (A::new(0, 0, 0, 0, 0, 0, 0, 1), 128, C::Loopback),
+        (A::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96, C::Ipv4Mapped),
+        (A::new(0, 0, 0, 0, 0, 0, 0, 0), 96, C::Reserved),
+        (A::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96, C::Reserved),
+        (A::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96, C::Reserved),
+        (A::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48, C::Reserved),
+        (A::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64, C::Reserved),
+        (A::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23, C::Reserved),
+        (A::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32, C::Reserved),
+        (A::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16, C::Reserved),
+        (A::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20, C::Reserved),
+        (A::new(0x5f00, 0, 0, 0, 0, 0, 0, 0), 16, C::Reserved),
+        (A::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7, C::UniqueLocal),
+        (A::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10, C::LinkLocal),
+        (A::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8, C::Multicast),
+    ]
+};
+
+/// Classifies an IP address with the standard library only.
+pub fn classify_push_address(addr: std::net::IpAddr) -> PushAddressClass {
+    match addr {
+        std::net::IpAddr::V4(v4) => {
+            let v = u32::from(v4);
+            for (net, len, class) in PUSH_BLOCKED_IPV4 {
+                let mask = u32::MAX << (32 - u32::from(len));
+                if v & mask == u32::from(net) & mask {
+                    return class;
+                }
+            }
+            PushAddressClass::Public
+        }
+        std::net::IpAddr::V6(v6) => {
+            let v = u128::from(v6);
+            for (net, len, class) in PUSH_BLOCKED_IPV6 {
+                let mask = u128::MAX << (128 - u32::from(len));
+                if v & mask == u128::from(net) & mask {
+                    return class;
+                }
+            }
+            // Only global unicast 2000::/3 may be used. This also blocks the
+            // deprecated site-local range fec0::/10.
+            if v >> 125 == 0b001 {
+                PushAddressClass::Public
+            } else {
+                PushAddressClass::Reserved
+            }
+        }
+    }
+}
+
+/// True only when DNS returned at least one address and every address is
+/// public. The host calls this at registration and before every send and
+/// retry, and connects only to one of these checked addresses.
+pub fn push_resolved_addresses_allowed(addrs: &[std::net::IpAddr]) -> bool {
+    !addrs.is_empty()
+        && addrs
+            .iter()
+            .all(|a| classify_push_address(*a) == PushAddressClass::Public)
+}
+
+impl PushKind {
+    /// Approval notifications are coalesced but never dropped by the
+    /// per-user per-minute cap, and do not count toward it.
+    pub fn exempt_from_rate_limit(self) -> bool {
+        matches!(self, Self::ApprovalNeeded | Self::DelegationApproval)
+    }
+}
+
+/// Whether the per-user per-minute cap allows sending this message.
+/// `sent_in_last_minute` counts only non-exempt messages.
+pub fn push_rate_limit_allows(kind: PushKind, sent_in_last_minute: usize) -> bool {
+    kind.exempt_from_rate_limit() || sent_in_last_minute < PUSH_USER_RATE_PER_MINUTE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,5 +996,130 @@ mod tests {
         let decoded: crate::v045::ThreadEvents = serde_json::from_value(thread).unwrap();
         assert_eq!(decoded.events.len(), 3);
         assert!(matches!(decoded.events[0], Event::Message { .. }));
+    }
+
+    #[test]
+    fn push_address_classification_covers_blocked_ranges_and_boundaries() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        use PushAddressClass as C;
+
+        for (net, len, class) in PUSH_BLOCKED_IPV4 {
+            let first = u32::from(net);
+            let last = first | (u32::MAX >> u32::from(len));
+            for value in [first, last] {
+                let ip = IpAddr::V4(Ipv4Addr::from(value));
+                assert_eq!(classify_push_address(ip), class, "{ip} ({net}/{len})");
+            }
+        }
+        for (net, len, class) in PUSH_BLOCKED_IPV6 {
+            let first = u128::from(net);
+            let last = if len == 128 {
+                first
+            } else {
+                first | (u128::MAX >> u32::from(len))
+            };
+            for value in [first, last] {
+                // :: and ::1 lie inside ::/96 and have their own classes.
+                if len == 96 && first == 0 && value <= 1 {
+                    continue;
+                }
+                let ip = IpAddr::V6(Ipv6Addr::from(value));
+                assert_eq!(classify_push_address(ip), class, "{ip} ({net}/{len})");
+            }
+        }
+
+        for (ip, class) in [
+            ("0.0.0.0", C::Unspecified),
+            ("10.1.2.3", C::Private),
+            ("172.16.0.1", C::Private),
+            ("192.168.1.1", C::Private),
+            ("127.0.0.1", C::Loopback),
+            ("169.254.169.254", C::LinkLocal),
+            ("224.0.0.1", C::Multicast),
+            ("255.255.255.255", C::Reserved),
+            ("::", C::Unspecified),
+            ("::1", C::Loopback),
+            ("fc00::1", C::UniqueLocal),
+            ("fd12:3456::1", C::UniqueLocal),
+            ("fe80::1", C::LinkLocal),
+            ("fec0::1", C::Reserved),
+            ("ff02::1", C::Multicast),
+            ("::ffff:127.0.0.1", C::Ipv4Mapped),
+            ("::ffff:10.0.0.1", C::Ipv4Mapped),
+            ("::ffff:169.254.169.254", C::Ipv4Mapped),
+            ("::ffff:0.0.0.0", C::Ipv4Mapped),
+            ("::ffff:224.0.0.1", C::Ipv4Mapped),
+            ("::ffff:8.8.8.8", C::Ipv4Mapped),
+        ] {
+            assert_eq!(classify_push_address(ip.parse().unwrap()), class, "{ip}");
+        }
+
+        for ip in [
+            "1.0.0.0",
+            "8.8.8.8",
+            "9.255.255.255",
+            "11.0.0.0",
+            "100.63.255.255",
+            "100.128.0.0",
+            "126.255.255.255",
+            "128.0.0.0",
+            "169.253.255.255",
+            "169.255.0.0",
+            "172.15.255.255",
+            "172.32.0.0",
+            "192.167.255.255",
+            "192.169.0.0",
+            "223.255.255.255",
+            "2001:4860:4860::8888",
+            "2606:4700:4700::1111",
+            "2a00:1450::1",
+        ] {
+            assert_eq!(
+                classify_push_address(ip.parse().unwrap()),
+                C::Public,
+                "{ip}"
+            );
+        }
+    }
+
+    #[test]
+    fn push_resolved_addresses_require_every_answer_to_be_public() {
+        let ips = |list: &[&str]| -> Vec<std::net::IpAddr> {
+            list.iter().map(|s| s.parse().unwrap()).collect()
+        };
+        assert!(push_resolved_addresses_allowed(&ips(&[
+            "8.8.8.8",
+            "2606:4700:4700::1111"
+        ])));
+        assert!(!push_resolved_addresses_allowed(&[]));
+        for bad in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.1.1",
+            "fd00::1",
+            "fe80::1",
+            "::1",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(
+                !push_resolved_addresses_allowed(&ips(&["8.8.8.8", bad])),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn push_approval_kinds_are_exempt_from_the_per_minute_cap() {
+        for kind in [PushKind::Delivery, PushKind::OptionBoard] {
+            assert!(!kind.exempt_from_rate_limit());
+            assert!(push_rate_limit_allows(kind, PUSH_USER_RATE_PER_MINUTE - 1));
+            assert!(!push_rate_limit_allows(kind, PUSH_USER_RATE_PER_MINUTE));
+        }
+        for kind in [PushKind::ApprovalNeeded, PushKind::DelegationApproval] {
+            assert!(kind.exempt_from_rate_limit());
+            for sent in [0, PUSH_USER_RATE_PER_MINUTE, usize::MAX] {
+                assert!(push_rate_limit_allows(kind, sent));
+            }
+        }
     }
 }
