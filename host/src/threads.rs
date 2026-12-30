@@ -234,9 +234,18 @@ pub(crate) async fn get_thread_events(
     }
 
     let result = build_thread_events(&conn, &group_id, &root_message_id, limit, cursor.as_ref());
+    let decorated = result.and_then(|found| {
+        let Some(te) = found else { return Ok(None) };
+        let cards = crate::components::thread_card_json(&conn, &group_id)?;
+        let mut value = serde_json::to_value(&te).expect("thread events serialise");
+        if let Some(events) = value.get_mut("events").and_then(|e| e.as_array_mut()) {
+            crate::components::apply_thread_cards(events, &cards);
+        }
+        Ok(Some(value))
+    });
     drop(conn);
 
-    match result {
+    match decorated {
         Ok(None) => error_response(StatusCode::NOT_FOUND, host_text::THREAD_NOT_FOUND),
         Ok(Some(te)) => (StatusCode::OK, Json(te)).into_response(),
         Err(err) => db_error(err),
@@ -389,6 +398,8 @@ fn build_thread_events(
         queue::timed_events,
         handoff::timed_events,
     );
+
+    crate::components::decorate_thread_events(conn, group_id, root_message_id, &mut timed)?;
 
     timed.sort_by(|a, b| {
         a.created_at
