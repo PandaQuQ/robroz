@@ -1989,3 +1989,123 @@ For `DELETE /api/tokens/{id}`, the env admin token and open loopback are admins.
 ### New error codes (v0.4.10)
 
 `not_token_owner` (403), `token_limit_reached` (409), each with a `host_text` constant listed in `HOST_UI_STRINGS`. Reused: `token_rejected` (401), `not_admin` (403), `token_not_found` (404), `bad_request` (400), `unknown_field` (422).
+
+
+## v0.4.11 additions
+
+Additive contract for managing bros as contacts ("把 Bot 当联系人管理"). Types and helpers live in `crates/robroz-contract/src/v0411.rs` and are re-exported from `robroz_contract`. This section defines the contract only.
+
+| Method and path | Who | Request | Success |
+| --- | --- | --- | --- |
+| `GET /api/bros/{id}` | Owner, admin, or member of a group containing the bro | none | 200 `BroDetail` |
+| `PATCH /api/bros/{id}` | Owner | `PatchBroProfile`: `{name?, avatar?, description?}` | 200 `BroDetail` |
+| `GET /api/bros` | Any authenticated user; lists the caller's own bros, as before | none | 200 `BroList` |
+| `GET /api/bros/prefs` | Any authenticated user | none | 200 `BroPrefsList` |
+| `PATCH /api/bros/{id}/prefs` | Owner, admin, or member of a group containing the bro | `PatchBroPrefs`: `{pinned?, hidden?}` | 200 `BroPrefs` |
+| `POST /api/bros/{id}/pause` | Owner | none | 204 |
+| `POST /api/bros/{id}/resume` | Owner | none | 204 |
+| `POST /api/bros/pause-all` | Any authenticated user; only the caller's own bros | none | 204 |
+| `POST /api/bros/resume-all` | Any authenticated user; only the caller's own bros | none | 204 |
+| `POST /api/bros/{id}/copy` | Owner | none | 201 `BroDetail` of the new bro |
+| `DELETE /api/bros/{id}` | Owner | none | 204 |
+
+### Visibility and validation order (v0.4.11)
+
+A bro is visible to its owner, to an admin, and to a user who has a part in a non-DM group containing that bro. Users have a part in a group as before: they created it or own a bro in it. The env admin token and open loopback are admins and act as `local-admin` for ownership and preferences. Only the owner may perform owner-only actions; an admin is not an exception. A soft-deleted bro is not visible to anyone.
+
+Every **new** endpoint above whose path contains `{id}` checks requests in this order. The existing `PATCH /api/bros/{id}` is the exception: it keeps its previous order and validates the body, including the new `description`, before checking visibility and ownership.
+
+1. **401 `token_rejected`**: the caller is not authenticated.
+2. **404 `bro_not_found`**: the bro does not exist, is not visible to the caller, or was deleted. The status and body are identical in all three cases.
+3. **403 `not_bro_owner`**: the endpoint is owner-only and the caller, although able to see the bro, is not its owner. The body is the existing `NotBroOwner`. `GET /api/bros/{id}` and `PATCH /api/bros/{id}/prefs` have no 403.
+4. **400 `bad_request` or a specific 400 code**: the body is invalid. Existing framework rejections for malformed JSON, missing content type or wrong types (400 / 415 / 422) also occur at this step, after authorization.
+5. **409**: state conflict. `DELETE /api/bros/{id}` returns 409 `bro_has_active_tasks` when the bro has a queued or running task. The other endpoints have no conflict condition.
+
+| Endpoint | Order |
+| --- | --- |
+| `GET /api/bros` | 401 → 200 |
+| `GET /api/bros/prefs` | 401 → 200 |
+| `GET /api/bros/{id}` | 401 → 404 → 200 |
+| `PATCH /api/bros/{id}` (existing) | 401 → 400 (or framework rejection; `name`, then `avatar`, then `description`) → 404 → 403 → 200 |
+| `PATCH /api/bros/{id}/prefs` | 401 → 404 → 400 (or framework rejection) → 200 |
+| `POST /api/bros/{id}/pause`, `POST /api/bros/{id}/resume` | 401 → 404 → 403 → 400 → 204 |
+| `POST /api/bros/pause-all`, `POST /api/bros/resume-all` | 401 → 400 → 204 |
+| `POST /api/bros/{id}/copy` | 401 → 404 → 403 → 400 → 201 |
+| `DELETE /api/bros/{id}` | 401 → 404 → 403 → 400 → 409 `bro_has_active_tasks` → 204 |
+
+Pause, resume, pause-all, resume-all, copy and delete take no parameters. The body is empty or `{}`; any other body is rejected at the body step. A failed request changes nothing.
+
+### Detail (v0.4.11)
+
+`BroDetail` is the existing `Bro` object plus:
+
+- `description`: string or `null`.
+- `paused` and `pausedAt`: false and `null` for a new or existing bro.
+- `groups`: `[{"id","name","dm"}]` for the groups containing the bro, in group creation order, including its DM only if the caller can see that DM. Other groups the caller cannot see are omitted. Likewise `dmGroupId` is `null` unless the caller can see that DM.
+- `routineCount`: the number of `schedules` assigned to the bro, including individually paused routines.
+- `runtime`: the existing runtime isolation, `group_shared` (the default) or `per_bot`.
+- `pinned` and `hidden`: the caller's preferences.
+
+### Description (v0.4.11)
+
+`PATCH /api/bros/{id}` accepts an optional `description` of at most `BRO_DESCRIPTION_MAX` (500) Unicode characters, as plain text. An absent field leaves it unchanged; `null`, an empty string or whitespace-only text clears it. A longer description is 400 `bro_description_too_long`. A wrong type is 422 `invalid_field`. The whole patch is atomic. Existing rename and avatar bodies, and their validation, are unchanged. The response contains every field of the previous `Bro` response. Only the owner may change any of these fields. A paused bro can still be edited.
+
+### Per-user preferences (v0.4.11)
+
+Preferences are stored per (user, bro). A caller changes only their own preferences. Absent preferences default to false. An absent field in the patch is unchanged; `null` or an unknown field such as `userId` is 422. An empty body or `{}` changes nothing. Pinning and hiding are independent.
+
+Every item of `GET /api/bros` gains `pinned` and `hidden` for the calling user. The list still contains only the caller's own bros, in creation order. Hidden bros are still returned, and clients filter them. Clients may sort pinned bros first. Hiding a bro does not pause it.
+
+`GET /api/bros/prefs` → 200 `BroPrefsList`: `{"prefs":[{"broId":"…","pinned":false,"hidden":false}]}`. It returns one entry for every non-deleted bro the caller can see, both the caller's own bros and shared ones, in bro creation order. A bro without stored preferences has `pinned: false` and `hidden: false`. Invisible and deleted bros are omitted. This read creates no preference rows.
+
+**Route precedence:** the static route `/api/bros/prefs` must take precedence over `/api/bros/{id}` for `GET`. Axum 0.8 gives a static segment precedence over a parameter, independent of registration order. `POST /api/bros` generates UUID ids, but `POST /api/groups/{id}/members` lets the caller choose a `botId` for a new bro using any non-empty trimmed string. Therefore, creating a bro with the id `prefs` (after trimming; case-sensitive, like routing) through that endpoint returns 400 `bro_id_reserved` and creates nothing. If an existing database already contains a bro with id `prefs`, the host migration fails before changing anything and reports that reserved id.
+
+### Pause and resume (v0.4.11)
+
+- Pause and resume are idempotent. Pausing an already paused bro keeps the original `pausedAt`. With no bros, pause-all and resume-all return 204. Each bulk request is one transaction.
+- Pause-all and resume-all affect only non-deleted bros owned by the caller. An admin cannot pause or resume another user's bro through any of these endpoints.
+- Tasks that already exist in `running`, `queued` or `blocked` state when the bro is paused are existing work and may finish, including tasks resumed from an existing approval. The bro cannot gain additional tasks while paused.
+- New `POST /api/groups/{id}/say` messages, whether DMs, @mentions or group routing, are stored with the usual success response and create no task, turn or queued message for a paused bro. If no other bro receives the message, `task` and `queueId` are absent or `null` as in the existing response when nobody is asked. A single-responder selection skips paused bros. An explicit @mention of a paused bro is not redirected to another bro; other members of the group keep their usual turns. Follow-on rounds skip paused bros. `POST /api/groups/{id}/messages` still only stores the message.
+- A new follow-up (`appendToTaskId`) addressed to a paused bro is also stored without being attached to a task.
+- A pending turn or queued message that has not yet started a task is marked skipped or removed when the bro is paused. The stored message remains. Resume does not replay it.
+- Direct creation through `POST /api/groups/{id}/tasks`, context compaction through `POST /api/groups/{id}/bros/{bot_id}/compact`, and manual task rerun through `POST /api/tasks/{id}/rerun` for a paused bro return 409 `bro_paused` (`host_text::BRO_PAUSED`) and create no task. These existing endpoints keep their own authorization and validation order; the paused check occurs at the conflict step, after the existing checks.
+- Each due firing of an active routine assigned to the paused bro records a `ScheduleRun` with `status: "skipped"`, `taskId: null` and `skipReason: "bot_paused"` (`SCHEDULE_RUN_SKIP_BOT_PAUSED`), and advances `nextRunAt`. This takes precedence over `previous_run_active`. A routine that is itself paused keeps its existing behaviour.
+- If a firing became due during the pause and the scheduler has not yet recorded it, resuming records it as skipped with `bot_paused` and advances `nextRunAt` to the next time after now. Skipped firings are never made up after resume.
+- A manual `POST /api/schedules/{id}/run` for a paused bro returns 202 `RunScheduleNowResponse` with a skipped `bot_paused` run and creates no task.
+- An authenticated webhook for a paused bro returns 409 with the standard error body `{"error","code":"bro_paused"}` and creates no task. If the trigger is linked to a routine, that routine's history records a skipped run with `skipReason: "bot_paused"`. Webhook authentication and disabled-trigger checks remain first. The delivery id is recorded so that a replay is rejected as before. The sender must decide whether to send a new delivery after resume; the host does not replay it. `WebhookSkipReason` is unchanged, because the enum published in `contract-v0.4.10` is strict and cannot parse a new value.
+- Pausing a bro does not change the individual `paused` state of its routines or the `enabled` state of its triggers. Resume keeps all conversations, memory, skills, settings and routines, restarts only routines that are themselves not paused, and accepts new work from then on.
+
+### Copy (v0.4.11)
+
+`POST /api/bros/{id}/copy` creates, in one transaction, a new bro with a new id owned by the caller, and a new empty DM for it. Its name is given by `copied_bro_name`: `<original name> 副本`, for example `Bob 副本`. If a non-deleted bro in the same tenant has that exact name, the host tries `<original name> 副本 2`, `<original name> 副本 3` and so on, choosing the smallest free number. Deleted bros do not count as a collision. Comparison is exact, as for the existing default naming.
+
+The result is at most `BRO_NAME_MAX` (64) Unicode characters. For each candidate, the suffix (` 副本` or ` 副本 N`) is kept whole, and the original name is cut from its end by Unicode characters to `64 - suffix length` characters. Trailing whitespace left by the cut is removed. Each candidate is cut again from the full original name, so a longer number may remove more characters. Copying a copy appends another suffix, for example `Bob 副本 副本`.
+
+- **Copied:** the description, the avatar, the runtime isolation setting, skills, and routines.
+- **Skills:** each kept, not forgotten skill scoped to `bot:<source id>` is copied as an independent skill scoped to the new bro, with its title, instruction, steps and scripts. Pending, rejected and forgotten skills are not copied. User-scoped skills are shared and are not duplicated. Because live skill slugs are unique, each copy gets the first free `<slug>-2`, `<slug>-3`… from `copied_skill_slug`. A copied skill is enabled in the new bro's DM only if the original was enabled in at least one group.
+- **Routines:** every routine assigned to the source is copied with a new id into the new bro's DM and assigned to the new bro. Every copied routine has `paused: true`, regardless of the source's state. Run history and `lastTaskId` are not copied. The new DM is used because a routine's assignee must be a member of its group and the copy is not added to the source's groups.
+- **Not copied:** conversations and their messages, tasks and context; memory; secrets and secret requests; computer access, workspaces, containers and MCP grants; triggers and webhook secrets; other group memberships; per-user preferences. The new bro has no triggers; its owner creates new ones with new webhook secrets through `POST /api/triggers`.
+- The new bro starts not paused, with `pinned` and `hidden` false. Copying a paused bro is allowed. The source bro is unchanged.
+
+### Soft delete (v0.4.11)
+
+- If the bro has any task in `queued` or `running`, including hidden turns, the response is 409 `bro_has_active_tasks` and nothing changes. The check and the deletion are one transaction, so a concurrent new task cannot be attached to a deleted bro.
+- Otherwise the host sets `deletedAt` (`bots.deleted_at`, RFC 3339) and returns 204 with no body. There is no restore endpoint. A repeated delete returns 404 `bro_not_found`.
+- The bro disappears from `GET /api/bros` and is removed from every group's members. If it was a group's leader, that group's leader is cleared. Its DM is removed from `GET /api/groups`, but its owner may still read the DM's history by id.
+- Historical messages, deliveries, turns, hand-offs and cards remain. The retained bro row keeps the name it had when deleted, so history still shows that name and never the name of another bro created later.
+- Every `blocked` task of the bro becomes `done` in the same transaction, with the additive field `canceledReason: "bro_deleted"` (stored in `tasks.canceled_reason`). `TaskState` keeps its four values. The field is added to task `status` events (including streams) and to items of `GET /api/tasks`; it is omitted for all other tasks. The cancelled task no longer has `waitingFor`, starts no container, and cannot be resumed or rerun. Tasks that were already `done` are unchanged. A linked routine run that is still `started` becomes `failed` with `failureCode: "other"`, so it does not remain unfinished; `ScheduleRunStatus` gains no new value.
+- The bro's pending turns and queued messages are skipped or removed. Its routines are paused, its triggers are disabled, and its open approval and choice cards expire. Its computer access is revoked. No new task, routine run, webhook delivery or rerun can start work for it. Adding the deleted id to a group, opening its DM, or creating a routine or trigger for it returns 404 `bro_not_found`.
+- **Name release:** currently bot names have no uniqueness constraint; `bots.name` may be repeated, and rename and create do not check duplicates. The unique index from #290 is on `users.name` only. The existing check is default naming with `next_bro_name`; this and copy naming with `copied_bro_name` from this version read only non-deleted bros. If a uniqueness rule is added later, it must consider only non-deleted bros, for example `CREATE UNIQUE INDEX ... ON bots(tenant_id, name) WHERE deleted_at IS NULL`, with the same condition on create, rename and copy. This contract does not add such an index. Mention routing only matches current group members, so a new bro with the released name does not receive history of the deleted one.
+
+### Error codes (v0.4.11)
+
+- 404 `bro_not_found` (already registered; now also used for bros the caller cannot see).
+- 409 `bro_has_active_tasks` (new).
+- 409 `bro_paused` (new).
+- 400 `bro_description_too_long` (new).
+- 400 `bro_id_reserved` (new).
+- Reused: 403 `not_bro_owner`, 401 `token_rejected`.
+
+### Out of scope (v0.4.11)
+
+Pausing a whole department is out of scope; the documentation owner adds it to the backlog. Unread counts already exist and are unchanged.
