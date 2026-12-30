@@ -6,17 +6,18 @@ Where robroz keeps its data, what survives a restart, a removed container or a d
 
 ## Where data lives
 
-The host keeps data in three places on disk:
+The host keeps data in three places on disk, plus one key file next to the database:
 
 | Location | Variable | Default | What it holds |
 | --- | --- | --- | --- |
 | Database | `ROBROZ_DB` | `./robroz.db` | One SQLite file: groups, bros, messages, tasks, cards, memories, skills, settings, MCP server configs. |
 | Group folders | `ROBROZ_VOLUMES` | `./data/groups` | One folder per group, `ROBROZ_VOLUMES/{groupId}`, mounted writable in the task container at `/workspace`. |
 | Control folders | `ROBROZ_CONTROL` | `./data/control` | One folder per task, `ROBROZ_CONTROL/{taskId}`, mounted read-only in the container at `/control`. |
+| Web Push key | none | `vapid-private.key` in the database's directory | The host's VAPID private key for Web Push. The host creates it on first start with mode `0600`. It never appears in logs or API responses. |
 
 A relative path is resolved from the host's working directory at startup, so starting the host from another directory looks like another set of data. `ROBROZ_CONTROL` must sit outside `ROBROZ_VOLUMES`, or the host refuses to start.
 
-With the one-command Docker install ([install.md](install.md#one-command-install-docker)), all three are under `<install dir>/data`: `<install dir>/data/robroz.db`, `<install dir>/data/groups` and `<install dir>/data/control`. The install directory is `~/robroz` by default.
+With the one-command Docker install ([install.md](install.md#one-command-install-docker)), all of them are under `<install dir>/data`: `<install dir>/data/robroz.db`, `<install dir>/data/vapid-private.key`, `<install dir>/data/groups` and `<install dir>/data/control`. The install directory is `~/robroz` by default.
 
 ### The database
 
@@ -32,6 +33,7 @@ Main tables, by what they hold:
 | Memories and skills | `memories`, `skills`, `group_skills` (which skills are enabled in which group), `memory_migrations` (one-time memory migrations already run) |
 | Settings | `settings` (model and search settings, including their keys) |
 | MCP | `mcp_servers` (including secrets), `group_mcp` (which servers are enabled in which group) |
+| Web Push | `push_subscriptions`, plus the sending state `push_pending`, `push_seen_events`, `push_coalesce_state`, `push_rate_log` |
 | Read position and live stream | `group_reads`, `group_changes`, `event_log_meta` |
 | Housekeeping | `container_reaps` (containers of deleted tasks still to be stopped), `group_tombstones` (names of deleted groups) |
 
@@ -119,11 +121,13 @@ There is no automatic backup in the code. Back up by hand, and always before an 
 
 Do not copy the database file alone while the host is running.
 
-**Back up the folders too.** Copy `groups/` (`ROBROZ_VOLUMES`) and `control/` (`ROBROZ_CONTROL`) together with the database, so delivery paths and task files still match. With the Docker install, copying `<install dir>/data` covers all three. The API token is in `<install dir>/secrets/robroz_token`; back it up separately if you want to keep it.
+**Back up the Web Push key, encrypted only.** Include `vapid-private.key` in every backup, but only in an encrypted backup. Do not leave it out: browser push subscriptions are tied to this key, so a restore without it gives the host a new key and every existing subscription stops working. Restore the key together with the database it was backed up with.
+
+**Back up the folders too.** Copy `groups/` (`ROBROZ_VOLUMES`) and `control/` (`ROBROZ_CONTROL`) together with the database, so delivery paths and task files still match. With the Docker install, copying `<install dir>/data` covers all three and the Web Push key, so that copy must go into an encrypted backup. The API token is in `<install dir>/secrets/robroz_token`; back it up separately if you want to keep it.
 
 ## Upgrade and rollback
 
 - Before upgrading, stop the host and take a backup as above.
 - Rerunning the install script upgrades the images and recreates the host container. It does not touch `.env`, the token or `data/` ([install.md](install.md#one-command-install-docker)).
 - On startup the new host upgrades the schema in place: new tables and columns only.
-- Rollback: stop the host, restore the backup (database, `groups/` and `control/`), and run the previous version. There are no down-migrations ([accounts-design.md](accounts-design.md#8-migration)).
+- Rollback: stop the host, restore the backup (database, `vapid-private.key`, `groups/` and `control/`), and run the previous version. There are no down-migrations ([accounts-design.md](accounts-design.md#8-migration)).
