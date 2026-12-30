@@ -187,6 +187,16 @@ pub const BRO_HAS_ACTIVE_TASKS: &str = "bro 还有排队中或运行中的任务
 pub const BRO_DESCRIPTION_TOO_LONG: &str = "bro 简介不能超过 500 个字符";
 /// The bro is paused and cannot start new work (`contract-v0.4.11`, 409).
 pub const BRO_PAUSED: &str = "bro 已暂停";
+/// The target bro's owner does not accept delegations from other owners (`contract-v0.4.13`, 403).
+pub const DELEGATION_NOT_ACCEPTED: &str = "对方 bro 不接受其他主人的委派";
+/// The delegation would return to a bro already on its chain (`contract-v0.4.13`, 409).
+pub const DELEGATION_CYCLE: &str = "委派会形成循环";
+/// The task already has 4 open delegations (`contract-v0.4.13`, 409).
+pub const DELEGATION_LIMIT_REACHED: &str = "这个任务未完成的委派已达上限";
+/// The delegation chain would be deeper than 2 (`contract-v0.4.13`, 409).
+pub const DELEGATION_DEPTH_EXCEEDED: &str = "委派层级已达上限";
+/// The delegation prompt is longer than 8000 characters (`contract-v0.4.13`, 400).
+pub const DELEGATION_PROMPT_TOO_LONG: &str = "委派内容不能超过 8000 个字符";
 /// The requested bro id is reserved (`contract-v0.4.11`, 400).
 pub const BRO_ID_RESERVED: &str = "该 bro id 为保留值";
 /// Memory scope names a bro that does not exist.
@@ -515,6 +525,11 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("BRO_HAS_ACTIVE_TASKS", BRO_HAS_ACTIVE_TASKS),
     ("BRO_DESCRIPTION_TOO_LONG", BRO_DESCRIPTION_TOO_LONG),
     ("BRO_PAUSED", BRO_PAUSED),
+    ("DELEGATION_NOT_ACCEPTED", DELEGATION_NOT_ACCEPTED),
+    ("DELEGATION_CYCLE", DELEGATION_CYCLE),
+    ("DELEGATION_LIMIT_REACHED", DELEGATION_LIMIT_REACHED),
+    ("DELEGATION_DEPTH_EXCEEDED", DELEGATION_DEPTH_EXCEEDED),
+    ("DELEGATION_PROMPT_TOO_LONG", DELEGATION_PROMPT_TOO_LONG),
     ("BRO_ID_RESERVED", BRO_ID_RESERVED),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),
