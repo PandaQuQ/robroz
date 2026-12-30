@@ -458,6 +458,8 @@ async fn check_bearer(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
     if given.is_some_and(|g| state.token.matches(g)) {
+        let mut request = request;
+        request.extensions_mut().insert(crate::users::RootAdminAuth);
         return next.run(request).await;
     }
     // Per-user token: acts as the user it is bound to. Revoked, expired or
