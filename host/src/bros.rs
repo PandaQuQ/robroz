@@ -290,7 +290,7 @@ pub(crate) fn access_for(
 }
 
 /// Checks visibility (404) and, if `owner_only`, ownership (403).
-fn check_access(
+pub(crate) fn check_access(
     conn: &Connection,
     bot_id: &str,
     user: &CurrentUser,

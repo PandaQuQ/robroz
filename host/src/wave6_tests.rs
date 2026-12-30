@@ -1032,3 +1032,5 @@ mod self_tests;
 
 #[path = "wave6_bro_contacts_tests.rs"]
 mod bro_contacts;
+#[path = "wave6_delegation_tests.rs"]
+mod delegation;

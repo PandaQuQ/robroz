@@ -10,8 +10,8 @@ use axum::routing::{get, patch, post, put};
 use axum::Router;
 use chrono::{SecondsFormat, Utc};
 use robroz_contract::{
-    AddMember, CreateGroup, CreateSchedule, CreateTask, ErrorBody, Event, Events, Group, Groups,
-    Member, Message, MessageKind, PostMessage, Schedule, Task, TaskState, WaitingFor,
+    AddMember, CreateGroup, CreateSchedule, CreateTask, ErrorBody, Event, Group, Groups, Member,
+    Message, MessageKind, PostMessage, Schedule, Task, TaskState, WaitingFor,
 };
 use rusqlite::{params, Connection};
 use uuid::Uuid;
@@ -23,6 +23,7 @@ mod bros;
 mod choices;
 mod context;
 mod cross_tasks;
+mod delegations;
 pub mod drafts;
 mod env_num;
 mod error_code;
@@ -535,6 +536,10 @@ fn router_from(state: AppState) -> Router {
             "/api/bros/{id}/runtime",
             get(bro_runtime::get_runtime).patch(bro_runtime::patch_runtime),
         )
+        .route(
+            "/api/bros/{id}/delegation-settings",
+            patch(delegations::patch_delegation_settings),
+        )
         .route("/api/groups/{id}/messages", post(post_message))
         .route("/api/groups/{id}/tasks", post(create_task))
         .route("/api/groups/{id}/say", post(say::say))
@@ -606,6 +611,10 @@ fn router_from(state: AppState) -> Router {
         .route("/api/tasks/{id}/resume", post(resume_task))
         .route("/api/tasks/{id}/rerun", post(rerun_task))
         .route("/api/tasks/{id}/steps", get(recorded_steps::get_task_steps))
+        .route(
+            "/api/tasks/{id}/delegations",
+            post(delegations::create_delegation).get(delegations::list_delegations),
+        )
         .route(
             "/api/sessions/{id}/protocol",
             get(protocol_session::get_protocol_session),
@@ -908,8 +917,12 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     bro_runtime::migrate(conn)?;
     // Wave 6 (contract-v0.4.9): per-user tokens.
     user_tokens::migrate(conn)?;
+    // v0.4.13: bro-to-bro task delegation schema (before event_log).
+    delegations::migrate_schema(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
+    // v0.4.13: delegation event-log triggers (after event_log creates group_changes).
+    delegations::migrate_triggers(conn)?;
     Ok(())
 }
 
@@ -1590,17 +1603,21 @@ async fn list_events(
         })
         .unwrap_or(false);
     let conn = lock_db(&state);
-    let result = group_cards_with_threads(
-        &conn,
-        &group_id,
-        since.as_deref().map_or(Cards::All, Cards::Since),
-        include_thread_replies,
-    )
-    .map(|found| {
-        found.map(|timed| Events {
-            events: timed.into_iter().map(|item| item.event).collect(),
-        })
-    });
+    let which = since.as_deref().map_or(Cards::All, Cards::Since);
+    let result: rusqlite::Result<Option<Vec<serde_json::Value>>> = (|| {
+        let Some(timed) =
+            group_cards_with_threads(&conn, &group_id, which, include_thread_replies)?
+        else {
+            return Ok(None);
+        };
+        let delegations = delegations::group_delegation_events(&conn, &group_id, which)?;
+        let mut values: Vec<serde_json::Value> = timed
+            .into_iter()
+            .map(|item| serde_json::to_value(&item.event).expect("contract events serialise"))
+            .collect();
+        values.extend(delegations.into_iter().map(|(_, _, v)| v));
+        Ok(Some(values))
+    })();
     drop(conn);
 
     match result {
@@ -1608,7 +1625,11 @@ async fn list_events(
             StatusCode::NOT_FOUND,
             robroz_contract::host_text::GROUP_NOT_FOUND,
         ),
-        Ok(Some(events)) => (StatusCode::OK, Json(events)).into_response(),
+        Ok(Some(events)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "events": events })),
+        )
+            .into_response(),
         Err(err) => db_error(err),
     }
 }
