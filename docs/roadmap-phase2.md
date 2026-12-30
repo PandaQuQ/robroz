@@ -93,7 +93,7 @@ crate 名固定为：`robroz-skin-macos`（Liquid Glass）、`robroz-skin-fluent
 | 网页版与 `robroz-skin-web` | 浏览器里使用同一套界面：布局、卡片和状态与桌面版相同，表面换成网页外观。 | `robroz-ui` 已守住不直接读写本地文件、不直接开线程，并且能在 390 宽度下走完发任务和审批；监听地址可配置且非本机绑定已有令牌鉴权。排在三个桌面外观库之后 | 原则上仍走现有 HTTP 与事件流，不为此改已有字段。连远程宿主机时走令牌鉴权 | 客户端 2 |
 | 安卓客户端与 `robroz-skin-material` | 手机上使用同一套界面，表面换成 Material 3 风格，配色仍是品牌色。`touch_target` 取 48dp。走 iced 原生安卓还是把网页版做成 PWA，等平台外观库那一轮开头的验证结束后由 PM 再定 | 与网页版相同的框架和鉴权前提；`robroz-skin-material` 排在 macos、fluent、adwaita 之后，和安卓客户端、网页版一起进第二期 | 原则上仍走现有 HTTP 与事件流，不为此改已有字段。连远程宿主机时走令牌鉴权 | 客户端 2 |
 | iOS 客户端与外观 | 沿用 `robroz-skin-macos` 的玻璃效果参数，只把 `touch_target` 放大到 44pt。 | 与安卓相同的框架和鉴权前提；走哪条路跟安卓的验证结论一起定 | 原则上仍走现有 HTTP 与事件流，不改已有字段 | 客户端 2 |
-| 把 Bot 当联系人管理 | 侧栏像聊天列表：置顶、未读、改资料、复制、隐藏、删除；可暂停某个 bot、整个部门或全部 bot，恢复后数据和例行任务还在。第一期只有群列表，没有 Bot 详情页；未读数和私聊已进第一期。 | 无强依赖，宜在频道组织前后 | 新增 Bot 资料、暂停与恢复等接口，以及 Bot 详情页所需的读取接口 | 之后 1 |
+| 把 Bot 当联系人管理 | 侧栏像聊天列表：置顶、未读、改资料、复制、隐藏、删除；可暂停某个 bot、整个部门或全部 bot，恢复后数据和例行任务还在。第一期只有群列表，没有 Bot 详情页；未读数和私聊已进第一期。 | 无强依赖，宜在频道组织前后 | 新增 Bot 资料、暂停与恢复等接口，以及 Bot 详情页所需的读取接口 | 之后 1（`contract-v0.4.11`、`contract-v0.4.12`：host 已完成，`robroz#296` `6fa5e116`、`robroz#297` `3196d230`、`robroz#298` `bf0832ab`；客户端进行中；「暂停整个部门」见「不做 / 待定」） |
 | 群聊里多个 Bot 分工 | 被点到的 Bot 用自己的名字回答，不由另一个 Bot 代述。可把工作交给队友，按接收方自己的权限跑。第一期只做建群、拉 Bot、派任务。 | 宜在频道组织之后 | 新增 Bot 互派任务的接口；权限仍按接收方计算 | 之后 2 |
 | 对话里的通用组件 | 在已有卡片之外，用可交互组件代替纯文字，例如画廊、选项板。第一期已有状态卡、交付卡、选项卡、审批卡和例行任务列表。 | 只新增卡片类型，可与其它项并行 | 只新增卡片类型。不改已有卡片字段 | 之后 3 |
 | 用量可见、可设上限 | 能看到用量；可为整台机器或单个 bot 设每日 / 每月上限。到上限默认只拦住无人值守的例行任务，本人发的消息仍可走。到 80% 只改变用量条颜色，不弹窗。许可制月度支出上限不参考。 | 无强依赖 | 新增用量查询与上限设置接口 | 之后 4 |
@@ -105,9 +105,9 @@ crate 名固定为：`robroz-skin-macos`（Liquid Glass）、`robroz-skin-fluent
 
 ## Wave 6 待办
 
-- **按用户发 token 的接口（host）**（`contract-v0.4.9`：host 已完成，`robroz#290` `47a891c1`，含 `not_group_creator` 端到端测试；客户端 admin token 管理页进行中）：host 目前没有按用户签发令牌的接口，`PATCH /api/groups/{id}/settings` 的 403 `not_group_creator` 只有单元测试覆盖。补上这个接口后，加一条端到端验证：非群创建者改频道设置返回 403 `not_group_creator`。
+- **按用户发 token 的接口（host）**（`contract-v0.4.9`：已完成，host `robroz#290` `47a891c1`，含 `not_group_creator` 端到端测试；客户端 admin 用户与令牌管理页 `robroz-client#68` `b53b6ae9`）：host 目前没有按用户签发令牌的接口，`PATCH /api/groups/{id}/settings` 的 403 `not_group_creator` 只有单元测试覆盖。补上这个接口后，加一条端到端验证：非群创建者改频道设置返回 403 `not_group_creator`。
 - **iced 无障碍桥接（客户端）**：iced 0.14 没有接系统屏幕阅读器，客户端控件上的无障碍标注（例如草稿过期后「确认发送」「编辑」的「不可用」）系统读屏软件读不到。要单独做一层桥接，让这些标注能被读出来。同一层要补上 Fluent 皮肤（`robroz-client#67`）的近似项：iced 只能画单层 2px 焦点边，分不出键盘焦点和鼠标点击，做不出 Fluent 的双层焦点环。
-- **用户自己管理 token（host）**（`contract-v0.4.10`：host 已完成，`robroz#293` `8491b27d`；客户端「我的 token」自助页进行中）：`contract-v0.4.9`（`robroz#288`）的 token 接口只限 admin 调用。`docs/accounts-design.md` 的权限表里「Manage own tokens」是 admin 和普通用户都可以，这一项要让普通用户自己创建、查看、吊销自己的 token，不能碰别人的。
+- **用户自己管理 token（host）**（`contract-v0.4.10`：已完成，host `robroz#293` `8491b27d`；客户端「我的令牌」自助页 `robroz-client#69` `78e6cb43`）：`contract-v0.4.9`（`robroz#288`）的 token 接口只限 admin 调用。`docs/accounts-design.md` 的权限表里「Manage own tokens」是 admin 和普通用户都可以，这一项要让普通用户自己创建、查看、吊销自己的 token，不能碰别人的。
 
 ## 不做 / 待定
 
@@ -115,6 +115,7 @@ crate 名固定为：`robroz-skin-macos`（Liquid Glass）、`robroz-skin-fluent
 - 不把第一期的 Rust runner 默认换成外部 CLI。「本地 agent 按 bot 接入」若要做，只能作为可选接入方式另议。
 - 下列客户端形态在 `docs/reference-features.md` 的附录里仍是待定，不列入第二期表：Apple Watch、iPhone Task sheet / iPad 分栏、嵌入式 Task 面板、macOS / Windows Quick Chat、SSH 终端客户端。
 - 「暂停整个部门」从「之后 1：把 Bot 当联系人管理」里拆出来，暂不做：现在没有「部门」的数据模型。`contract-v0.4.11` 只做暂停单个 bot 和暂停调用者自己的全部 bot（`pause-all`）。等部门有了数据模型再做。
+- `WebhookSkipReason` 是没有兜底分支的严格枚举，加值会让解析它的旧 webhook 发送方失败，所以 `contract-v0.4.11` 里暂停的 bro 收到 webhook 返回 409 `bro_paused`，不加新的跳过原因。下一个大版本给它加 `#[serde(other)]` 兜底。
 - 多租户不在第一期，也还没有排进第二期，等 Panda 或 PM 另定。
 - 域名买不买不在本路线图里，等 Panda 有空再定。
 - OpenMausBot `enterprise/` 以及仅在商业许可下出现的能力（白标、公司 SSO、托管登录适配、许可制月度支出上限等）不参考、不列入。
