@@ -91,8 +91,8 @@ crate 名固定为：`robroz-skin-macos`（Liquid Glass）、`robroz-skin-fluent
 | 草稿卡（Wave 5 `contract-v0.4.8`：已完成，host `robroz#283` `dba02d7a`，客户端 `robroz-client#63` `699eb3f9`） | bro 要往外发的邮件或消息先出一张草稿卡，用户自己点发送。2026-11-20 从第一期移入。 | 连接器和频道已经落地，bro 能往外发消息 | 新增草稿卡的回答接口；对外发送仍然要先出卡片，点了才执行 | 后端 4 |
 | 桌面外观库（已全部完成：`macos` `robroz-client#62` `d4661971`，`fluent` `robroz-client#67` `6e183598`，`adwaita` `robroz-client#70` `5ddd436a`） | Windows、Linux、macOS 上保持系统风味：`robroz-skin-macos`、`robroz-skin-fluent`、`robroz-skin-adwaita`，一个平台一个 PR，按这个顺序做。 | 节点 7 的端到端测试在 CI 上跑绿；令牌鉴权 PR 已合入 | 不改契约 | 客户端 1 |
 | 网页版与 `robroz-skin-web` | 浏览器里使用同一套界面：布局、卡片和状态与桌面版相同，表面换成网页外观。 | `robroz-ui` 已守住不直接读写本地文件、不直接开线程，并且能在 390 宽度下走完发任务和审批；监听地址可配置且非本机绑定已有令牌鉴权。排在三个桌面外观库之后 | 原则上仍走现有 HTTP 与事件流，不为此改已有字段。连远程宿主机时走令牌鉴权 | 客户端 2 |
-| 安卓客户端与 `robroz-skin-material` | 手机上使用同一套界面，表面换成 Material 3 风格，配色仍是品牌色。`touch_target` 取 48dp。走 iced 原生安卓还是把网页版做成 PWA，等平台外观库那一轮开头的验证结束后由 PM 再定 | 与网页版相同的框架和鉴权前提；`robroz-skin-material` 排在 macos、fluent、adwaita 之后，和安卓客户端、网页版一起进第二期 | 原则上仍走现有 HTTP 与事件流，不为此改已有字段。连远程宿主机时走令牌鉴权 | 客户端 2 |
-| iOS 客户端与外观 | 沿用 `robroz-skin-macos` 的玻璃效果参数，只把 `touch_target` 放大到 44pt。 | 与安卓相同的框架和鉴权前提；走哪条路跟安卓的验证结论一起定 | 原则上仍走现有 HTTP 与事件流，不改已有字段 | 客户端 2 |
+| 安卓客户端与 `robroz-skin-material` | 手机上使用同一套界面，表面换成 Material 3 风格，配色仍是品牌色。`touch_target` 取 48dp。已定走 PWA：把网页版做成可安装的 PWA，不走原生（PM 2026-12-30，依据 `robroz-client#77` 的验证结论）。原因有三条：`mobile/`（Slint 1.19）里有几处触控区只有 32–36px，达不到 48dp / 44pt；winit 在 iOS 上输入法组字不完整（winit#4592）；原生推送要接 APNs 和 FCM，APNs 要有签名账号。`mobile/` 冻结，不再加功能，但不删，CI 照跑 | 与网页版相同的框架和鉴权前提；`robroz-skin-material` 排在 macos、fluent、adwaita 之后，和安卓客户端、网页版一起进第二期 | 原则上仍走现有 HTTP 与事件流，不为此改已有字段。连远程宿主机时走令牌鉴权 | 客户端 2 |
+| iOS 客户端与外观 | 沿用 `robroz-skin-macos` 的玻璃效果参数，只把 `touch_target` 放大到 44pt。 | 与安卓相同的框架和鉴权前提；跟安卓一样走 PWA。iOS 要先「添加到主屏幕」才收得到 Web Push | 原则上仍走现有 HTTP 与事件流，不改已有字段 | 客户端 2 |
 | 把 Bot 当联系人管理 | 侧栏像聊天列表：置顶、未读、改资料、复制、隐藏、删除；可暂停某个 bot、整个部门或全部 bot，恢复后数据和例行任务还在。第一期只有群列表，没有 Bot 详情页；未读数和私聊已进第一期。 | 无强依赖，宜在频道组织前后 | 新增 Bot 资料、暂停与恢复等接口，以及 Bot 详情页所需的读取接口 | 之后 1（`contract-v0.4.11`、`contract-v0.4.12`：host 已完成，`robroz#296` `6fa5e116`、`robroz#297` `3196d230`、`robroz#298` `bf0832ab`；客户端已完成，`robroz-client#71` `20eb7e7d`；「暂停整个部门」见「不做 / 待定」） |
 | 群聊里多个 Bot 分工 | 被点到的 Bot 用自己的名字回答，不由另一个 Bot 代述。可把工作交给队友，按接收方自己的权限跑。第一期只做建群、拉 Bot、派任务。 | 宜在频道组织之后 | 新增 Bot 互派任务的接口；权限仍按接收方计算 | 之后 2（`contract-v0.4.13`：host 已完成，`robroz#300` `f54f41ed`、`robroz#302` `0ae5f32d`；客户端已完成，`robroz-client#73` `343ecaf9`。子任务只有在接收方 bot 和父任务同群时才沿用父任务的 `thread_root_id`，否则不挂线程） |
 | 对话里的通用组件 | 在已有卡片之外，用可交互组件代替纯文字，例如画廊、选项板。第一期已有状态卡、交付卡、选项卡、审批卡和例行任务列表。 | 只新增卡片类型，可与其它项并行 | 只新增卡片类型。不改已有卡片字段 | 之后 3（`contract-v0.4.14`，先做画廊和选项板：host 已完成，`robroz#305` `85d59b20`、`robroz#306` `530aa81a`；客户端待做，排在网页版之后） |
@@ -111,7 +111,7 @@ crate 名固定为：`robroz-skin-macos`（Liquid Glass）、`robroz-skin-fluent
 
 ## 不做 / 待定
 
-- 安卓走哪条路还待定：iced 原生安卓，还是把网页版做成 PWA。等平台外观库那一轮开头的半天验证结束，由 PM 再定。crate 名已经定为 `robroz-skin-material`，和安卓客户端一起进第二期，这两项不再待定。
+- 安卓和 iOS 的路线已定（PM 2026-12-30）：都把网页版做成 PWA。原因有三条：`mobile/`（Slint 1.19）里有几处触控区只有 32–36px，达不到 48dp / 44pt；winit 在 iOS 上输入法组字不完整（winit#4592）；原生推送要接 APNs 和 FCM，APNs 要有签名账号。`mobile/` 冻结，不再加功能，但不删，CI 照跑。PWA 成立的前提是先做 DOM `<input>` 软键盘桥接，紧跟网页版之后单开一个 PR，在 Android Chrome 和 iOS Safari 上验收中文输入法组字；Web Push 放进 `contract-v0.4.15`。crate 名已经定为 `robroz-skin-material`，和安卓客户端一起进第二期，这两项不再待定。
 - 不把第一期的 Rust runner 默认换成外部 CLI。「本地 agent 按 bot 接入」若要做，只能作为可选接入方式另议。
 - 下列客户端形态在 `docs/reference-features.md` 的附录里仍是待定，不列入第二期表：Apple Watch、iPhone Task sheet / iPad 分栏、嵌入式 Task 面板、macOS / Windows Quick Chat、SSH 终端客户端。
 - 「暂停整个部门」从「之后 1：把 Bot 当联系人管理」里拆出来，暂不做：现在没有「部门」的数据模型。`contract-v0.4.11` 只做暂停单个 bot 和暂停调用者自己的全部 bot（`pause-all`）。等部门有了数据模型再做。
