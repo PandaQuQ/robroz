@@ -13,11 +13,56 @@
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of active per-user tokens a user may hold when creating a
-/// token with `POST /api/me/tokens`. A token is active when it is neither
-/// revoked nor expired. Creating another one at this limit is
-/// `409 token_limit_reached`. The admin-only `POST /api/users/{id}/tokens`
-/// is not limited, as in `contract-v0.4.9`.
+/// token with `POST /api/me/tokens`. It counts all active tokens under that
+/// user, whether self-issued or issued by an admin. A token is active when it
+/// is neither revoked nor expired. Creating another one at this limit is
+/// `409 token_limit_reached`. Only the admin issuance endpoint
+/// `POST /api/users/{id}/tokens` is exempt from this limit, as in
+/// `contract-v0.4.9`.
 pub const SELF_TOKEN_ACTIVE_MAX: usize = 20;
+
+/// Whether `POST /api/me/tokens` must reject a new token given the number of
+/// active tokens the user already has, including admin-issued ones.
+pub fn self_token_limit_reached(active_tokens: usize) -> bool {
+    active_tokens >= SELF_TOKEN_ACTIVE_MAX
+}
+
+/// How an authenticated request reached the self-service token endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfTokenCaller<'a> {
+    /// The env admin token (`ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE`).
+    EnvAdmin,
+    /// No env token is set; open loopback.
+    OpenLoopback,
+    /// A per-user token bound to this user id.
+    PerUser(&'a str),
+}
+
+/// The user that `GET` / `POST /api/me/tokens` and self-revoke act as.
+/// The env admin token and open loopback map to [`crate::BOOTSTRAP_ADMIN_ID`].
+pub fn self_token_user_id(caller: SelfTokenCaller<'_>) -> &str {
+    match caller {
+        SelfTokenCaller::EnvAdmin | SelfTokenCaller::OpenLoopback => crate::BOOTSTRAP_ADMIN_ID,
+        SelfTokenCaller::PerUser(id) => id,
+    }
+}
+
+/// Resolves the user for `GET` / `POST /api/me/tokens` and for
+/// `DELETE /api/tokens/{id}` by the env admin token or open loopback, given
+/// whether the host has a `users` record for the resolved id.
+/// If there is no such record, the result is
+/// [`TokenRevokeDecision::NotTokenOwner`] (403 `not_token_owner`), never 500.
+pub fn resolve_self_token_user(
+    caller: SelfTokenCaller<'_>,
+    user_exists: impl FnOnce(&str) -> bool,
+) -> Result<&str, TokenRevokeDecision> {
+    let id = self_token_user_id(caller);
+    if user_exists(id) {
+        Ok(id)
+    } else {
+        Err(TokenRevokeDecision::NotTokenOwner)
+    }
+}
 
 /// `POST /api/me/tokens` body. The new token always belongs to the
 /// authenticated caller. Unknown fields, such as `userId`, are rejected with
@@ -242,5 +287,48 @@ mod tests {
             r#"{"id":"local-admin","name":"admin","role":"admin"}"#
         );
         assert_eq!(serde_json::from_str::<Me>(&json).unwrap(), me);
+    }
+
+    #[test]
+    fn self_token_cap_counts_admin_issued_tokens() {
+        // 18 admin-issued and 1 self-issued active token: one more is allowed.
+        let admin_issued = 18;
+        let self_issued = 1;
+        assert!(!self_token_limit_reached(admin_issued + self_issued));
+        assert!(self_token_limit_reached(admin_issued + self_issued + 1));
+        // An admin may have issued more than the limit through the exempt endpoint.
+        assert!(self_token_limit_reached(SELF_TOKEN_ACTIVE_MAX));
+        assert!(self_token_limit_reached(SELF_TOKEN_ACTIVE_MAX + 5));
+        assert!(!self_token_limit_reached(0));
+    }
+
+    #[test]
+    fn env_admin_and_open_loopback_map_to_bootstrap_admin() {
+        for caller in [SelfTokenCaller::EnvAdmin, SelfTokenCaller::OpenLoopback] {
+            assert_eq!(self_token_user_id(caller), crate::BOOTSTRAP_ADMIN_ID);
+            assert_eq!(
+                resolve_self_token_user(caller, |id| id == "local-admin"),
+                Ok("local-admin")
+            );
+            let missing = resolve_self_token_user(caller, |_| false).unwrap_err();
+            assert_eq!(missing, TokenRevokeDecision::NotTokenOwner);
+            assert_eq!(
+                (missing.status(), missing.error_code()),
+                (403, Some("not_token_owner"))
+            );
+        }
+        let id = self_token_user_id(SelfTokenCaller::EnvAdmin);
+        assert_eq!(
+            decide_token_revoke(id, true, Some(crate::BOOTSTRAP_ADMIN_ID)),
+            TokenRevokeDecision::Allow
+        );
+        assert_eq!(
+            resolve_self_token_user(SelfTokenCaller::PerUser("u-1"), |id| id == "u-1"),
+            Ok("u-1")
+        );
+        assert_eq!(
+            resolve_self_token_user(SelfTokenCaller::PerUser("u-2"), |id| id == "u-1"),
+            Err(TokenRevokeDecision::NotTokenOwner)
+        );
     }
 }

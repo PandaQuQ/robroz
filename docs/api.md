@@ -1954,7 +1954,7 @@ Additive Wave 6 contract: users manage their own tokens. Types and decision help
 - `POST /api/me/tokens` (`CreateMyToken`: `{"label"?,"expiresAt"?}`, `{}` allowed) → 201 `CreatedUserToken`. The token is bound to the authenticated caller. The plaintext `token` is in this response only.
   - `label` and `expiresAt` have the same validation as `POST /api/users/{id}/tokens`; invalid values are 400 `bad_request`.
   - Unknown fields, such as `userId`, are rejected with 422 `unknown_field`. The body, query string or headers never select the user for whom the token is issued.
-  - **Cap:** if the caller already has `SELF_TOKEN_ACTIVE_MAX` (20) active tokens, the response is 409 `token_limit_reached` and no token is created. An active token is neither revoked nor expired. The count includes tokens an admin issued for that user. The check and the insert are atomic, so concurrent requests cannot exceed the cap. The existing admin endpoint `POST /api/users/{id}/tokens` remains uncapped.
+  - **Cap:** if the caller already has `SELF_TOKEN_ACTIVE_MAX` (20) active tokens, the response is 409 `token_limit_reached` and no token is created. An active token is neither revoked nor expired. The count is all active tokens under that user, including both self-issued tokens and tokens an admin issued for that user. The check and the insert are atomic, so concurrent requests cannot exceed the cap. Only the admin issuance endpoint `POST /api/users/{id}/tokens` is exempt: an admin can still issue more than 20 tokens through it. An admin creating a token through `POST /api/me/tokens` is subject to the same cap.
 - `DELETE /api/tokens/{id}` → 204. An admin may revoke any token, as before. A non-admin may revoke only a token they own. A non-admin who names another user's token, or an unknown token id, gets the same 403 `not_token_owner` response, so a non-admin cannot learn whether another token exists. An admin gets 404 `token_not_found` for an unknown id, as before.
   - Ownership is checked before the revoked state. A non-admin revoking another user's already revoked token still gets 403. Revoking one's own already revoked token is 204.
   - A user may revoke the token used for the current request, including their last remaining token. The response is 204, and the next request with that token is 401 `token_rejected`. If no token remains, an admin must issue a new one.
@@ -1965,20 +1965,25 @@ Additive Wave 6 contract: users manage their own tokens. Types and decision help
 
 `GET /api/me/tokens`:
 1. Not authenticated: 401 `token_rejected`.
+2. The host has no record of the caller's user: 403 `not_token_owner`.
 
 `POST /api/me/tokens`:
 1. Not authenticated: 401 `token_rejected`.
-2. Invalid body: 400 `bad_request`, or the existing framework rejection for malformed JSON or unknown fields (400 / 415 / 422).
-3. The caller already has 20 active tokens: 409 `token_limit_reached`.
+2. The host has no record of the caller's user: 403 `not_token_owner`.
+3. Invalid body: 400 `bad_request`, or the existing framework rejection for malformed JSON or unknown fields (400 / 415 / 422).
+4. The caller already has 20 active tokens: 409 `token_limit_reached`.
 
 `DELETE /api/tokens/{id}`:
 1. Not authenticated: 401 `token_rejected`.
-2. Admin caller: unknown token id → 404 `token_not_found`; otherwise revoke → 204.
-3. Non-admin caller: the token does not exist or belongs to another user → 403 `not_token_owner` with an identical body in both cases; the token belongs to the caller → revoke → 204.
+2. The host has no record of the caller's user, including the env admin token or open loopback when `local-admin` is missing: 403 `not_token_owner`, whatever the token id.
+3. Admin caller: unknown token id → 404 `token_not_found`; otherwise revoke → 204.
+4. Non-admin caller: the token does not exist or belongs to another user → 403 `not_token_owner` with an identical body in both cases; the token belongs to the caller → revoke → 204.
 
 ### Loopback and the env token (v0.4.10)
 
 The env token keeps working unchanged and acts as `local-admin`. Per-user tokens require an env token to be set (`ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE`). With no env token, loopback stays open and every request is the bootstrap admin: `GET /api/me` returns `local-admin`, and the `/api/me/tokens` endpoints act on `local-admin`'s tokens. A per-user token sent in that mode is not honoured. End-to-end tests as a second user must run with `ROBROZ_TOKEN` set.
+
+A request authenticated with the env admin token (`ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE`), and every request on open loopback when no env token is set, maps `GET /api/me/tokens`, `POST /api/me/tokens` and `DELETE /api/tokens/{id}` to the bootstrap admin `local-admin` (`BOOTSTRAP_ADMIN_ID`). See `resolve_self_token_user`. If the host has no `users` record for that user, each of these requests returns 403 `not_token_owner`, never 500, and changes nothing. The same 403 applies if any other authenticated caller's user record is missing.
 
 ### New error codes (v0.4.10)
 
