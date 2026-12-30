@@ -59,7 +59,7 @@ pub(crate) fn isolation_from_str(s: &str) -> RuntimeIsolation {
 
 fn bot_exists(conn: &Connection, bot_id: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bots WHERE id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM bots WHERE id = ?1 AND deleted_at IS NULL)",
         [bot_id],
         |r| r.get(0),
     )

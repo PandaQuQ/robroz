@@ -358,7 +358,8 @@ pub(crate) fn plan(
             .query_row(
                 "SELECT g.leader_bot_id FROM groups g
                  JOIN memberships m ON m.group_id = g.id AND m.bot_id = g.leader_bot_id
-                 WHERE g.id = ?1",
+                 JOIN bots b ON b.id = g.leader_bot_id
+                 WHERE g.id = ?1 AND b.paused_at IS NULL AND b.deleted_at IS NULL",
                 [group_id],
                 |r| r.get(0),
             )
@@ -402,7 +403,8 @@ fn profile_of(conn: &Connection, bot_id: &str) -> rusqlite::Result<Option<String
 pub(crate) fn context(conn: &Connection, group_id: &str) -> rusqlite::Result<Context> {
     let mut stmt = conn.prepare(
         "SELECT b.id, b.name FROM memberships m JOIN bots b ON b.id = m.bot_id
-         WHERE m.group_id = ?1 ORDER BY m.rowid",
+         WHERE m.group_id = ?1 AND b.paused_at IS NULL AND b.deleted_at IS NULL
+         ORDER BY m.rowid",
     )?;
     let pairs: Vec<(String, String)> = stmt
         .query_map([group_id], |r| Ok((r.get(0)?, r.get(1)?)))?

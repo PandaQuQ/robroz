@@ -3,7 +3,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use croner::parser::{CronParser, Seconds, Year};
 use croner::Cron;
-use robroz_contract::{ScheduleRunSource, ScheduleRunStatus, SCHEDULE_RUN_SKIP_PREVIOUS_RUNNING};
+use robroz_contract::{bro_schedule_skip_reason, ScheduleRunSource, ScheduleRunStatus};
 use robroz_policy::should_start_container;
 use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
@@ -91,13 +91,18 @@ pub fn tick(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<TickRepor
             continue;
         };
 
+        if crate::bros::is_deleted(conn, &schedule.assignee_bot_id)? {
+            continue;
+        }
+        let bro_paused = crate::bros::is_paused(conn, &schedule.assignee_bot_id)?;
         let already_running = match &schedule.last_task_id {
             Some(task_id) => last_task_is_live(conn, task_id)?,
             None => false,
         };
+        let skip_reason = bro_schedule_skip_reason(bro_paused, already_running);
 
         let tx = conn.unchecked_transaction()?;
-        if should_start_container(due, already_running) {
+        if skip_reason.is_none() && should_start_container(due, already_running) {
             let task_id = Uuid::new_v4().to_string();
             let created_at = stamp(now);
             tx.execute(
@@ -146,7 +151,7 @@ pub fn tick(conn: &Connection, now: DateTime<Utc>) -> rusqlite::Result<TickRepor
                 &skipped_at,
                 Some(&skipped_at),
                 None,
-                Some(SCHEDULE_RUN_SKIP_PREVIOUS_RUNNING),
+                skip_reason,
                 None,
             )?;
             report.skipped.push(schedule.id.clone());

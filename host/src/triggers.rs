@@ -330,6 +330,12 @@ pub(crate) async fn create(
         Err(err) => return db_error(err),
     }
 
+    match bros::is_deleted(&conn, &assignee_bot_id) {
+        Ok(true) => return error_response(StatusCode::NOT_FOUND, host_text::BRO_NOT_FOUND),
+        Ok(false) => {}
+        Err(err) => return db_error(err),
+    }
+
     let member: i64 = match conn.query_row(
         "SELECT COUNT(*) FROM memberships WHERE group_id = ?1 AND bot_id = ?2",
         params![group_id, assignee_bot_id],
@@ -690,6 +696,36 @@ pub(crate) async fn webhook_entry(
             "UPDATE triggers SET last_fired_at = ?1 WHERE id = ?2",
             params![now_str, trigger.id],
         )?;
+
+        if bros::is_deleted(&tx, &trigger.assignee_bot_id)? {
+            tx.commit()?;
+            return Ok(Err(error_response(
+                StatusCode::NOT_FOUND,
+                host_text::BRO_NOT_FOUND,
+            )));
+        }
+
+        if bros::is_paused(&tx, &trigger.assignee_bot_id)? {
+            if let Some(ref sid) = trigger.schedule_id {
+                routines::record_run(
+                    &tx,
+                    sid,
+                    None,
+                    ScheduleRunSource::Trigger,
+                    ScheduleRunStatus::Skipped,
+                    &now_str,
+                    Some(&now_str),
+                    None,
+                    Some(robroz_contract::SCHEDULE_RUN_SKIP_BOT_PAUSED),
+                    Some(&trigger.id),
+                )?;
+            }
+            tx.commit()?;
+            return Ok(Err(error_response(
+                StatusCode::CONFLICT,
+                host_text::BRO_PAUSED,
+            )));
+        }
 
         if in_quiet_hours {
             let run_id = if let Some(ref sid) = trigger.schedule_id {

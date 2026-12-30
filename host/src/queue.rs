@@ -335,9 +335,11 @@ pub(crate) fn drain(conn: &Connection, now: &str) -> rusqlite::Result<Vec<String
 fn still_here(conn: &Connection, group_id: &str, bot_id: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM memberships m JOIN bots b ON b.id = m.bot_id
-                       WHERE m.group_id = ?1 AND m.bot_id = ?2)
+                       WHERE m.group_id = ?1 AND m.bot_id = ?2
+                         AND b.paused_at IS NULL AND b.deleted_at IS NULL)
              OR EXISTS(SELECT 1 FROM groups g JOIN bots b ON b.id = g.dm_bot_id
-                       WHERE g.id = ?1 AND g.dm_bot_id = ?2)",
+                       WHERE g.id = ?1 AND g.dm_bot_id = ?2
+                         AND b.paused_at IS NULL AND b.deleted_at IS NULL)",
         params![group_id, bot_id],
         |r| r.get(0),
     )

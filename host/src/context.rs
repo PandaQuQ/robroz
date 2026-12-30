@@ -420,6 +420,11 @@ pub(crate) async fn compact_context(
         Ok(false) => return error_response(StatusCode::NOT_FOUND, host_text::BOT_NOT_IN_GROUP),
         Err(err) => return db_error(err),
     }
+    match crate::bros::is_paused(&conn, &bot_id) {
+        Ok(false) => {}
+        Ok(true) => return error_response(StatusCode::CONFLICT, host_text::BRO_PAUSED),
+        Err(err) => return db_error(err),
+    }
     match bro_is_busy(&conn, &group_id, &bot_id) {
         Ok(false) => {}
         Ok(true) => {

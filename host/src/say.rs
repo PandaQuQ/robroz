@@ -46,6 +46,9 @@ fn assignee(
     picked: Option<&Decision>,
 ) -> rusqlite::Result<Assigned> {
     if let Some(bot) = bros::dm_bot(conn, group_id)? {
+        if bros::is_paused_or_deleted(conn, &bot)? {
+            return Ok((None, false, false));
+        }
         return Ok((Some((bot, body.to_string())), false, false));
     }
     let members = members(conn, group_id)?;
@@ -55,18 +58,25 @@ fn assignee(
             .iter()
             .map(|(id, name)| (id.as_str(), name.as_str())),
     );
-    if routed.is_none() {
-        if let Some(decision) = picked {
-            if members.iter().any(|(id, _)| *id == decision.bot_id) {
-                return Ok((
-                    Some((decision.bot_id.clone(), body.to_string())),
-                    true,
-                    true,
-                ));
-            }
+    if let Some((ref bot, _)) = routed {
+        // Explicit @mention of a paused or deleted bro is not redirected to another bro.
+        if bros::is_paused_or_deleted(conn, bot)? {
+            return Ok((None, true, false));
+        }
+        return Ok((routed, true, false));
+    }
+    if let Some(decision) = picked {
+        if members.iter().any(|(id, _)| *id == decision.bot_id)
+            && !bros::is_paused_or_deleted(conn, &decision.bot_id)?
+        {
+            return Ok((
+                Some((decision.bot_id.clone(), body.to_string())),
+                true,
+                true,
+            ));
         }
     }
-    Ok((routed, true, false))
+    Ok((None, true, false))
 }
 
 /// Pick the answering bro for a group message that names nobody, before the
@@ -215,22 +225,28 @@ pub(crate) async fn say(
         let mut mention_round = !single;
         let task = match (append, routed) {
             (Some(target), routed) => {
-                // A follow-up to the task the person pressed "append" on.
-                let prompt = match routed {
-                    Some((_, prompt)) => prompt,
-                    None => {
-                        mention_round = false;
-                        text.clone()
-                    }
-                };
-                crate::follow_ups::attach(&tx, &target.id, &message.id, &prompt, &now)?;
-                appended_to_task_id = Some(target.id.clone());
-                Some(Task {
-                    id: target.id,
-                    assignee_bot_id: target.bot_id,
-                    prompt: target.prompt,
-                    state: target.state,
-                })
+                if bros::is_paused_or_deleted(&tx, &target.bot_id)? {
+                    // Follow-up addressed to a paused/deleted bro is stored without attaching.
+                    mention_round = false;
+                    None
+                } else {
+                    // A follow-up to the task the person pressed "append" on.
+                    let prompt = match routed {
+                        Some((_, prompt)) => prompt,
+                        None => {
+                            mention_round = false;
+                            text.clone()
+                        }
+                    };
+                    crate::follow_ups::attach(&tx, &target.id, &message.id, &prompt, &now)?;
+                    appended_to_task_id = Some(target.id.clone());
+                    Some(Task {
+                        id: target.id,
+                        assignee_bot_id: target.bot_id,
+                        prompt: target.prompt,
+                        state: target.state,
+                    })
+                }
             }
             (None, None) => None,
             (None, Some((bot, prompt))) if crate::queue::must_wait(&tx, &group_id, &bot)? => {
