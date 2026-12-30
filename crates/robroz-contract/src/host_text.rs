@@ -175,6 +175,10 @@ pub const USER_NOT_FOUND: &str = "用户不存在";
 pub const TOKEN_NOT_FOUND: &str = "令牌不存在";
 /// A user with the same name already exists (`contract-v0.4.9`, 409).
 pub const USER_NAME_TAKEN: &str = "用户名已被使用";
+/// Caller is neither an admin nor the owner of the token, or the token does not exist (`contract-v0.4.10`, 403).
+pub const NOT_TOKEN_OWNER: &str = "只能管理自己的令牌";
+/// Self-service token creation would exceed the active token limit (`contract-v0.4.10`, 409).
+pub const TOKEN_LIMIT_REACHED: &str = "有效令牌数量已达上限";
 /// Bro id does not exist.
 pub const BRO_NOT_FOUND: &str = "bro 不存在";
 /// Memory scope names a bro that does not exist.
@@ -497,6 +501,8 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("USER_NOT_FOUND", USER_NOT_FOUND),
     ("TOKEN_NOT_FOUND", TOKEN_NOT_FOUND),
     ("USER_NAME_TAKEN", USER_NAME_TAKEN),
+    ("NOT_TOKEN_OWNER", NOT_TOKEN_OWNER),
+    ("TOKEN_LIMIT_REACHED", TOKEN_LIMIT_REACHED),
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),
