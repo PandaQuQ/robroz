@@ -2383,6 +2383,16 @@ Two entry points, as for delegations:
 4. Limits: 1 to 9 images, 2 to 10 options, `fallbackText` at most 4000 characters, and each option label 1 to 80 characters.
 5. An answer triggers a follow-up turn of that bro by default; `followUp: false` turns it off; a paused bro keeps the answer and skips the follow-up with `followUpSkipped: "bro_paused"`.
 
+### Host behaviour (v0.4.14)
+
+The contract leaves these points open. The host ([#306](https://github.com/PandaQuQ/robroz/pull/306)) settles them as follows.
+
+1. **Storage.** Each card is stored as one `deliveries` row plus one `component_cards` row. A card created through an endpoint has no task: it is stored with an empty `task_id`, and its JSON has no `taskId` field. A card posted by a directive carries the task's `taskId`.
+2. **Thread cards on the group list.** A card with `threadRootId` is treated like a thread reply. `GET /api/groups/{id}/events` leaves it out unless `?includeThreadReplies=true` is passed. SSE still sends it.
+3. **Follow-up while the bro is busy.** The follow-up turn after an answer joins the existing message queue, so it runs after the bro's current work. The queue row records the card's thread in the new `queued_messages.thread_root_id` column.
+4. **Thread of a directive card.** A card posted by a directive goes in the thread of the task that posted it, or the main timeline if that task has no thread. A `threadRootId` inside the directive JSON is ignored.
+5. **Create endpoint errors for the group.** On `POST /api/groups/{id}/galleries` and `POST /api/groups/{id}/option-boards`, an unknown group returns 404 `group_not_found`, and a caller who cannot see the group gets 403 `not_group_member`.
+
 ### Error codes (v0.4.14)
 
 New:
