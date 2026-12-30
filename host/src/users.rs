@@ -49,6 +49,17 @@ impl CurrentUser {
     }
 }
 
+/// The token id that authenticated this request: `user_tokens.id` for a
+/// per-user token, or `"local-admin"` for the env admin token / open loopback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentTokenId(pub String);
+
+impl CurrentTokenId {
+    pub fn local_admin() -> Self {
+        Self(BOOTSTRAP_ADMIN_ID.to_string())
+    }
+}
+
 /// Marks a request authenticated by the env admin token, or made on open
 /// loopback when no env token is set. A per-user token never sets this mark.
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +73,11 @@ pub(crate) async fn identify(mut request: Request, next: Next) -> Response {
             .extensions_mut()
             .insert(CurrentUser::bootstrap_admin());
         request.extensions_mut().insert(RootAdminAuth);
+    }
+    if request.extensions().get::<CurrentTokenId>().is_none() {
+        request
+            .extensions_mut()
+            .insert(CurrentTokenId::local_admin());
     }
     next.run(request).await
 }

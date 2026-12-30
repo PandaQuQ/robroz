@@ -146,7 +146,7 @@ fn parse_time(s: &str) -> Option<DateTime<Utc>> {
 ///
 /// Only called by the bearer middleware, which runs only when an env token is
 /// set, so per-user tokens are never honoured on an open host.
-pub(crate) fn authenticate(db: &Arc<Mutex<Connection>>, given: &str) -> Option<String> {
+pub(crate) fn authenticate(db: &Arc<Mutex<Connection>>, given: &str) -> Option<(String, String)> {
     if !given.starts_with(USER_TOKEN_PREFIX) {
         return None;
     }
@@ -189,7 +189,7 @@ pub(crate) fn authenticate(db: &Arc<Mutex<Connection>>, given: &str) -> Option<S
         "UPDATE user_tokens SET last_used_at = ?1 WHERE id = ?2",
         params![now_rfc3339(), id],
     );
-    Some(user_id)
+    Some((user_id, id))
 }
 
 // ---------------------------------------------------------------------------
@@ -694,6 +694,9 @@ pub(crate) async fn revoke_token(
         "UPDATE user_tokens SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
         params![now_rfc3339(), token_id],
     ) {
+        return db_error(err);
+    }
+    if let Err(err) = crate::push::delete_subscriptions_for_token(&conn, &token_id) {
         return db_error(err);
     }
     StatusCode::NO_CONTENT.into_response()

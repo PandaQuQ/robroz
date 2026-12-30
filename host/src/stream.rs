@@ -361,6 +361,7 @@ fn next_batch(
 
 pub(crate) async fn stream_events(
     State(state): State<AppState>,
+    axum::Extension(token_id): axum::Extension<crate::users::CurrentTokenId>,
     AxumPath(group_id): AxumPath<String>,
     Query(query): Query<EventsQuery>,
     headers: HeaderMap,
@@ -401,14 +402,15 @@ pub(crate) async fn stream_events(
         }
     };
 
+    let live_guard = state.push.live_sse.register(token_id.0, group_id.clone());
     let stream = futures_util::stream::unfold(
-        (state, group_id, cursor, pending, slot),
-        move |(state, group_id, mut cursor, mut pending, slot)| async move {
+        (state, group_id, cursor, pending, slot, live_guard),
+        move |(state, group_id, mut cursor, mut pending, slot, live_guard)| async move {
             loop {
                 if let Some(next) = pending.pop_front() {
                     return Some((
                         Ok::<_, Infallible>(next),
-                        (state, group_id, cursor, pending, slot),
+                        (state, group_id, cursor, pending, slot, live_guard),
                     ));
                 }
                 // Old enough: end cleanly between batches. The client

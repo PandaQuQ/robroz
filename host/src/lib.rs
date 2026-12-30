@@ -47,6 +47,7 @@ mod progress;
 mod proposals;
 pub mod protocol_session;
 mod pump;
+pub mod push;
 mod queue;
 pub mod recorded_steps;
 pub mod responder;
@@ -74,7 +75,7 @@ pub mod usage;
 mod user_tokens;
 mod users;
 mod voice;
-pub use users::CurrentUser;
+pub use users::{CurrentTokenId, CurrentUser};
 pub mod watchdog;
 
 pub use pump::{pump, pump_with, Db, PumpConfig};
@@ -127,6 +128,8 @@ pub struct Host {
     open_streams: Arc<std::sync::atomic::AtomicUsize>,
     /// External sender for Wave 5 draft cards (`POST /api/drafts/{id}/send`).
     draft_sender: Arc<dyn drafts::DraftSender>,
+    /// Web Push runtime (contract-v0.4.15): VAPID keys, resolver, transport, live SSE tracker.
+    push: push::PushRuntime,
 }
 
 /// Mode 0600 on the database and its journal, so other users on the machine
@@ -161,6 +164,13 @@ impl Host {
         init_schema(&conn)?;
         // After schema setup so a WAL or SHM created on open is also 0600.
         tighten_db_file_mode(db_path);
+        let push = push::PushRuntime::open(db_path).map_err(|msg| {
+            rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                msg.into(),
+            )
+        })?;
         Ok(Self {
             db: Arc::new(Mutex::new(conn)),
             volumes_root: volumes_root.into(),
@@ -180,6 +190,7 @@ impl Host {
             stream: stream::StreamConfig::default(),
             open_streams: Arc::default(),
             draft_sender: Arc::new(drafts::NoopDraftSender),
+            push,
         })
     }
 
@@ -358,6 +369,7 @@ impl Host {
             stream: self.stream,
             open_streams: self.open_streams.clone(),
             draft_sender: self.draft_sender.clone(),
+            push: self.push.clone(),
         };
         let router = router_from(state.clone()).layer(axum::middleware::from_fn(users::identify));
         let authed = auth::require_token_with_user_tokens(
@@ -449,6 +461,27 @@ impl Host {
         let conn = self.db.lock().expect("sqlite connection lock poisoned");
         tick(&conn, now)
     }
+
+    /// Replace the Web Push DNS resolver (tests pass a fake).
+    pub fn with_push_resolver(mut self, resolver: Arc<dyn push::transport::PushResolver>) -> Self {
+        self.push.resolver = resolver;
+        self
+    }
+
+    /// Replace the Web Push HTTP transport (tests pass a fake).
+    pub fn with_push_transport(
+        mut self,
+        transport: Arc<dyn push::transport::PushTransport>,
+    ) -> Self {
+        self.push.transport = transport;
+        self
+    }
+
+    /// One Web Push pass at `now`: prunes expired/revoked subscriptions, scans
+    /// new events, and sends due notifications off the request path.
+    pub fn push_once(&self, now: chrono::DateTime<Utc>) -> rusqlite::Result<()> {
+        push::push_once(&self.db, &self.push, now)
+    }
 }
 
 fn get_limit_from_env() -> u64 {
@@ -476,6 +509,7 @@ struct AppState {
     stream: stream::StreamConfig,
     open_streams: Arc<std::sync::atomic::AtomicUsize>,
     draft_sender: Arc<dyn drafts::DraftSender>,
+    push: push::PushRuntime,
 }
 
 /// Build the host router. Opens (and creates) the SQLite file at `db_path`
@@ -489,6 +523,18 @@ pub fn router(db_path: &Path) -> rusqlite::Result<Router> {
 fn router_from(state: AppState) -> Router {
     Router::new()
         .route("/api/me", get(users::me))
+        .route(
+            "/api/push/vapid-public-key",
+            get(push::get_vapid_public_key),
+        )
+        .route(
+            "/api/me/push-subscriptions",
+            post(push::create_subscription).get(push::list_subscriptions),
+        )
+        .route(
+            "/api/me/push-subscriptions/{id}",
+            axum::routing::delete(push::delete_subscription),
+        )
         .route(
             "/api/me/tokens",
             post(user_tokens::create_my_token).get(user_tokens::list_my_tokens),
@@ -933,6 +979,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     // v0.4.13: bro-to-bro task delegation schema (before event_log).
     delegations::migrate_schema(conn)?;
     components::migrate_schema(conn)?;
+    push::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
     // v0.4.13: delegation event-log triggers (after event_log creates group_changes).

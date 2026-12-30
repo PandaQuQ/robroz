@@ -470,16 +470,22 @@ async fn check_bearer(
     if given.is_some_and(|g| state.token.matches(g)) {
         let mut request = request;
         request.extensions_mut().insert(crate::users::RootAdminAuth);
+        request
+            .extensions_mut()
+            .insert(crate::users::CurrentTokenId::local_admin());
         return next.run(request).await;
     }
     // Per-user token: acts as the user it is bound to. Revoked, expired or
     // unknown tokens fall through to the same 401 as a wrong token.
     if let (Some(g), Some(db)) = (given, state.db.as_ref()) {
-        if let Some(user_id) = crate::user_tokens::authenticate(db, g) {
+        if let Some((user_id, token_id)) = crate::user_tokens::authenticate(db, g) {
             let mut request = request;
             request
                 .extensions_mut()
                 .insert(crate::users::CurrentUser(user_id));
+            request
+                .extensions_mut()
+                .insert(crate::users::CurrentTokenId(token_id));
             return next.run(request).await;
         }
     }

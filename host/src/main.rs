@@ -188,6 +188,18 @@ async fn main() {
         })
         .expect("无法启动审核线程");
 
+    // Standard Web Push sender (contract-v0.4.15): runs off the request path.
+    let pushing = host.clone();
+    std::thread::Builder::new()
+        .name("robroz-push".into())
+        .spawn(move || loop {
+            if let Err(err) = pushing.push_once(chrono::Utc::now()) {
+                eprintln!("push: {err}");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        })
+        .expect("无法启动 push 线程");
+
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .unwrap_or_else(|err| panic!("无法监听 {addr}: {err}"));
