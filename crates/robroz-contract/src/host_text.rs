@@ -185,6 +185,10 @@ pub const BRO_NOT_FOUND: &str = "bro 不存在";
 pub const BRO_HAS_ACTIVE_TASKS: &str = "bro 还有排队中或运行中的任务";
 /// The bro description is longer than 500 characters (`contract-v0.4.11`, 400).
 pub const BRO_DESCRIPTION_TOO_LONG: &str = "bro 简介不能超过 500 个字符";
+/// The bro is paused and cannot start new work (`contract-v0.4.11`, 409).
+pub const BRO_PAUSED: &str = "bro 已暂停";
+/// The requested bro id is reserved (`contract-v0.4.11`, 400).
+pub const BRO_ID_RESERVED: &str = "该 bro id 为保留值";
 /// Memory scope names a bro that does not exist.
 pub const UNKNOWN_BRO: &str = "这个 bro 不存在";
 /// Task id does not exist.
@@ -510,6 +514,8 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("BRO_NOT_FOUND", BRO_NOT_FOUND),
     ("BRO_HAS_ACTIVE_TASKS", BRO_HAS_ACTIVE_TASKS),
     ("BRO_DESCRIPTION_TOO_LONG", BRO_DESCRIPTION_TOO_LONG),
+    ("BRO_PAUSED", BRO_PAUSED),
+    ("BRO_ID_RESERVED", BRO_ID_RESERVED),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),
     ("APPROVAL_NOT_FOUND", APPROVAL_NOT_FOUND),

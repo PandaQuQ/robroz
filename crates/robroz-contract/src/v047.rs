@@ -410,8 +410,6 @@ pub fn webhook_signed_payload(timestamp: &str, body: &[u8]) -> Vec<u8> {
 #[serde(rename_all = "snake_case")]
 pub enum WebhookSkipReason {
     QuietHours,
-    /// Added in `contract-v0.4.11`: the assignee bro is paused.
-    BotPaused,
 }
 
 /// `POST /api/hooks/{triggerId}` response (`202`).

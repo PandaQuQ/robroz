@@ -341,6 +341,106 @@ pub fn bro_routine_active_after_resume(routine_paused: bool) -> bool {
     !routine_paused
 }
 
+/// Reserved bro id: `/api/bros/prefs` is the static preference-list route.
+pub const BRO_RESERVED_ID_PREFS: &str = "prefs";
+
+/// Whether a caller-supplied bro id is reserved. Trims the id as
+/// `POST /api/groups/{id}/members` does. Routing is case-sensitive.
+pub fn is_reserved_bro_id(id: &str) -> bool {
+    id.trim() == BRO_RESERVED_ID_PREFS
+}
+
+/// `GET /api/bros/prefs` route, which takes precedence over `GET /api/bros/{id}`.
+pub const BRO_PREFS_LIST_PATH: &str = "/api/bros/prefs";
+
+/// One item of `GET /api/bros/prefs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroPrefsEntry {
+    pub bro_id: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+impl BroPrefsEntry {
+    /// The caller's entry for a visible bro; defaults when unset.
+    /// Returns `None` for a bro the caller cannot see.
+    pub fn for_caller(
+        bro_id: &str,
+        access: BroAccess,
+        stored: Option<(bool, bool)>,
+    ) -> Option<Self> {
+        if !access.visible() {
+            return None;
+        }
+        let (pinned, hidden) = stored.unwrap_or((false, false));
+        Some(Self {
+            bro_id: bro_id.to_string(),
+            pinned,
+            hidden,
+        })
+    }
+}
+
+/// `GET /api/bros/prefs` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroPrefsList {
+    pub prefs: Vec<BroPrefsEntry>,
+}
+
+/// Suffix of a copied bro's name.
+pub const BRO_COPY_NAME_SUFFIX: &str = " 副本";
+
+/// Name of a copy: `<original> 副本`, then `<original> 副本 2`,
+/// `<original> 副本 3`… `taken` contains only names of non-deleted bros.
+/// The base is cut by Unicode characters from the end to keep the whole name
+/// within `crate::BRO_NAME_MAX` characters. The suffix is never cut.
+pub fn copied_bro_name<'a>(original: &str, taken: impl IntoIterator<Item = &'a str>) -> String {
+    let taken: std::collections::HashSet<&str> = taken.into_iter().collect();
+    for n in 1usize.. {
+        let suffix = if n == 1 {
+            BRO_COPY_NAME_SUFFIX.to_string()
+        } else {
+            format!("{BRO_COPY_NAME_SUFFIX} {n}")
+        };
+        let keep = crate::BRO_NAME_MAX - suffix.chars().count();
+        let mut base: String = original.chars().take(keep).collect();
+        if original.chars().count() > keep {
+            base.truncate(base.trim_end().len());
+        }
+        let candidate = format!("{base}{suffix}");
+        if !taken.contains(candidate.as_str()) {
+            return candidate;
+        }
+    }
+    unreachable!("an unbounded range has a free copy name")
+}
+
+/// `canceledReason` of a blocked task cancelled because its bro was deleted.
+pub const TASK_CANCELED_BRO_DELETED: &str = "bro_deleted";
+
+/// Optional cancellation field added to task status events and to items of
+/// `GET /api/tasks`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCancellation {
+    /// Present only for a cancelled task. A string, so clients accept future reasons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canceled_reason: Option<String>,
+}
+
+/// State and cancellation reason of a task when its bro is deleted.
+/// A blocked task becomes `done` with `bro_deleted`. Finished tasks are
+/// unchanged. Queued and running tasks prevent deletion.
+pub fn task_after_bro_delete(state: TaskState) -> (TaskState, Option<&'static str>) {
+    match state {
+        TaskState::Blocked => (TaskState::Done, Some(TASK_CANCELED_BRO_DELETED)),
+        other => (other, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,10 +673,12 @@ mod tests {
         assert_eq!(v["status"], "skipped");
         assert!(v["taskId"].is_null());
         assert_eq!(serde_json::from_value::<ScheduleRun>(v).unwrap(), run);
+        // WebhookSkipReason remains the strict enum of contract-v0.4.10.
         assert_eq!(
-            serde_json::to_value(crate::WebhookSkipReason::BotPaused).unwrap(),
-            "bot_paused"
+            serde_json::to_value(crate::WebhookSkipReason::QuietHours).unwrap(),
+            "quiet_hours"
         );
+        assert!(serde_json::from_value::<crate::WebhookSkipReason>(json!("bot_paused")).is_err());
     }
 
     #[test]
@@ -609,7 +711,6 @@ mod tests {
         }
         let paused = BRO_COPY_ROUTINE_PAUSED;
         assert!(paused);
-        assert_eq!(crate::next_bro_name(["bro", "bro 2"]), "bro 3");
     }
 
     #[test]
@@ -667,5 +768,138 @@ mod tests {
             assert!(host_text::HOST_UI_STRINGS.contains(&(name, text)));
         }
         assert_eq!(crate::FORBIDDEN_NOT_BRO_OWNER, "not_bro_owner");
+    }
+
+    #[test]
+    fn paused_and_reserved_bro_errors_are_mapped() {
+        for (text, code, name) in [
+            (host_text::BRO_PAUSED, "bro_paused", "BRO_PAUSED"),
+            (
+                host_text::BRO_ID_RESERVED,
+                "bro_id_reserved",
+                "BRO_ID_RESERVED",
+            ),
+        ] {
+            assert_eq!(code_for_message(text), Some(code));
+            assert_eq!(ERROR_CODES.iter().filter(|(_, c)| *c == code).count(), 1);
+            assert!(host_text::HOST_UI_STRINGS.contains(&(name, text)));
+        }
+    }
+
+    #[test]
+    fn copied_bro_name_uses_original_and_avoids_active_collisions() {
+        assert_eq!(copied_bro_name("Bob", ["Bob"]), "Bob 副本");
+        assert_eq!(copied_bro_name("Bob", ["Bob", "Bob 副本"]), "Bob 副本 2");
+        assert_eq!(
+            copied_bro_name("Bob", ["Bob 副本", "Bob 副本 2"]),
+            "Bob 副本 3"
+        );
+        let rows = [("Bob 副本", true), ("Bob 副本 2", false)];
+        assert_eq!(copied_bro_name("Bob", active_bro_names(rows)), "Bob 副本");
+        assert_eq!(copied_bro_name("Bob 副本", []), "Bob 副本 副本");
+    }
+
+    #[test]
+    fn copied_bro_name_truncates_base_to_limit() {
+        let long = "字".repeat(crate::BRO_NAME_MAX);
+        let first = copied_bro_name(&long, []);
+        assert_eq!(first, format!("{} 副本", "字".repeat(61)));
+        let second = copied_bro_name(&long, [first.as_str()]);
+        assert_eq!(second, format!("{} 副本 2", "字".repeat(59)));
+        assert!(second.chars().count() <= crate::BRO_NAME_MAX);
+
+        let spaced = format!("{} {}", "a".repeat(60), "b".repeat(3));
+        assert_eq!(
+            copied_bro_name(&spaced, []),
+            format!("{} 副本", "a".repeat(60))
+        );
+
+        let mut taken = vec![first];
+        for n in 2..=9 {
+            taken.push(format!("{} 副本 {n}", "字".repeat(59)));
+        }
+        assert_eq!(
+            copied_bro_name(&long, taken.iter().map(String::as_str)),
+            format!("{} 副本 10", "字".repeat(58))
+        );
+    }
+
+    #[test]
+    fn prefs_list_includes_visible_bros_and_reserves_prefs_id() {
+        let owner = BroAccess {
+            exists: true,
+            is_owner: true,
+            ..Default::default()
+        };
+        let shared = BroAccess {
+            exists: true,
+            shares_group: true,
+            ..Default::default()
+        };
+        let hidden = BroAccess {
+            exists: true,
+            ..Default::default()
+        };
+        let deleted = BroAccess {
+            deleted: true,
+            ..owner
+        };
+        let prefs = [
+            BroPrefsEntry::for_caller("b-1", owner, Some((true, false))),
+            BroPrefsEntry::for_caller("b-2", shared, None),
+            BroPrefsEntry::for_caller("b-3", hidden, Some((true, true))),
+            BroPrefsEntry::for_caller("b-4", deleted, None),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let list = BroPrefsList { prefs };
+        let v = serde_json::to_value(&list).unwrap();
+        assert_eq!(
+            v,
+            json!({"prefs":[
+                {"broId":"b-1","pinned":true,"hidden":false},
+                {"broId":"b-2","pinned":false,"hidden":false}
+            ]})
+        );
+        assert_eq!(serde_json::from_value::<BroPrefsList>(v).unwrap(), list);
+        let defaults: BroPrefsEntry = serde_json::from_value(json!({"broId":"b-2"})).unwrap();
+        assert!(!defaults.pinned && !defaults.hidden);
+        assert_eq!(BRO_PREFS_LIST_PATH, "/api/bros/prefs");
+        assert!(is_reserved_bro_id("prefs"));
+        assert!(is_reserved_bro_id(" prefs "));
+        assert!(!is_reserved_bro_id("Prefs"));
+        assert!(!is_reserved_bro_id("prefs-2"));
+    }
+
+    #[test]
+    fn deleting_bro_cancels_blocked_tasks_as_done_with_reason() {
+        assert_eq!(
+            task_after_bro_delete(TaskState::Blocked),
+            (TaskState::Done, Some("bro_deleted"))
+        );
+        assert_eq!(
+            task_after_bro_delete(TaskState::Done),
+            (TaskState::Done, None)
+        );
+        for state in [TaskState::Queued, TaskState::Running] {
+            assert!(bro_delete_blocked_by(state));
+            assert_eq!(task_after_bro_delete(state), (state, None));
+        }
+        let c = TaskCancellation {
+            canceled_reason: Some(TASK_CANCELED_BRO_DELETED.into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            json!({"canceledReason":"bro_deleted"})
+        );
+        assert_eq!(
+            serde_json::to_value(TaskCancellation::default()).unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            serde_json::from_value::<TaskCancellation>(json!({})).unwrap(),
+            TaskCancellation::default()
+        );
     }
 }
