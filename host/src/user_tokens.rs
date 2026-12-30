@@ -1,12 +1,14 @@
 //! Wave 6 item 1 (`contract-v0.4.9`): users and per-user tokens.
 //!
 //! - `POST /api/users`, `GET /api/users` (admin only).
-//! - `POST /api/users/{id}/tokens`, `GET /api/users/{id}/tokens`,
-//!   `DELETE /api/tokens/{id}` (admin only).
+//! - `POST /api/users/{id}/tokens`, `GET /api/users/{id}/tokens` (admin only).
+//! - `GET /api/me/tokens`, `POST /api/me/tokens` (contract-v0.4.10): the caller's own tokens.
+//! - `DELETE /api/tokens/{id}`: an admin or the token's owner.
 //!
 //! A per-user token is `rbzu_` followed by base64url (no padding) of 32 bytes
 //! from the OS CSPRNG. Only its SHA-256 hash is stored. The plaintext is
-//! returned once, in the 201 response of `POST /api/users/{id}/tokens`, and is
+//! returned once, in the 201 response of `POST /api/users/{id}/tokens` or
+//! `POST /api/me/tokens`, and is
 //! never logged.
 //!
 //! Per-user tokens are honoured only when an env token (`ROBROZ_TOKEN` /
@@ -227,6 +229,14 @@ fn parse_body<T: serde::de::DeserializeOwned>(
     headers: &axum::http::HeaderMap,
     body: &Bytes,
 ) -> Result<T, Box<Response>> {
+    parse_body_with(headers, body, false)
+}
+
+fn parse_body_with<T: serde::de::DeserializeOwned>(
+    headers: &axum::http::HeaderMap,
+    body: &Bytes,
+    unknown_field_code: bool,
+) -> Result<T, Box<Response>> {
     if body.is_empty() {
         return serde_json::from_value(serde_json::json!({}))
             .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid body")));
@@ -254,7 +264,11 @@ fn parse_body<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(body).map_err(|e| {
         Box::new({
             let code = if e.is_data() {
-                robroz_contract::error_codes::rejection::INVALID_FIELD
+                if unknown_field_code && e.to_string().starts_with("unknown field ") {
+                    robroz_contract::error_codes::rejection::UNKNOWN_FIELD
+                } else {
+                    robroz_contract::error_codes::rejection::INVALID_FIELD
+                }
             } else {
                 robroz_contract::error_codes::rejection::INVALID_JSON
             };
@@ -438,6 +452,18 @@ pub(crate) async fn create_token(
         Ok(v) => v,
         Err(resp) => return *resp,
     };
+    issue_token(&conn, user_id, req, false)
+}
+
+/// Shared issuer for admin and self-service token creation.
+/// The caller holds the database lock, so the cap check and the insert are
+/// atomic with respect to other requests.
+fn issue_token(
+    conn: &Connection,
+    user_id: String,
+    req: CreateUserToken,
+    enforce_cap: bool,
+) -> Response {
     let label = req
         .label
         .as_deref()
@@ -462,6 +488,15 @@ pub(crate) async fn create_token(
             }
         },
     };
+    if enforce_cap {
+        match active_token_count(conn, &user_id) {
+            Ok(n) if robroz_contract::self_token_limit_reached(n) => {
+                return error_response(StatusCode::CONFLICT, host_text::TOKEN_LIMIT_REACHED)
+            }
+            Ok(_) => {}
+            Err(err) => return db_error(err),
+        }
+    }
     let token = match generate_token() {
         Ok(t) => t,
         Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "无法生成令牌"),
@@ -515,28 +550,145 @@ pub(crate) async fn list_tokens(
     }
 }
 
+fn not_token_owner() -> Response {
+    error_response(StatusCode::FORBIDDEN, host_text::NOT_TOKEN_OWNER)
+}
+
+fn caller<'a>(
+    user: &'a CurrentUser,
+    root: Option<&crate::users::RootAdminAuth>,
+) -> robroz_contract::SelfTokenCaller<'a> {
+    match root {
+        Some(_) if user.0 == robroz_contract::BOOTSTRAP_ADMIN_ID => {
+            robroz_contract::SelfTokenCaller::EnvAdmin
+        }
+        _ => robroz_contract::SelfTokenCaller::PerUser(&user.0),
+    }
+}
+
+/// Resolves the caller of `GET` / `POST /api/me/tokens`. A missing user
+/// record is 403 `not_token_owner`.
+fn require_self_user(
+    conn: &Connection,
+    user: &CurrentUser,
+    root: Option<&crate::users::RootAdminAuth>,
+) -> Result<String, Box<Response>> {
+    let mut db_err = None;
+    let resolved = robroz_contract::resolve_self_token_user(caller(user, root), |id| {
+        match user_exists(conn, id) {
+            Ok(exists) => exists,
+            Err(err) => {
+                db_err = Some(err);
+                false
+            }
+        }
+    })
+    .map(str::to_string);
+    if let Some(err) = db_err {
+        return Err(Box::new(db_error(err)));
+    }
+    resolved.map_err(|_| Box::new(not_token_owner()))
+}
+
+/// Number of tokens of `user_id` that are neither revoked nor expired,
+/// whether self-issued or issued by an admin.
+fn active_token_count(conn: &Connection, user_id: &str) -> rusqlite::Result<usize> {
+    let mut stmt = conn
+        .prepare("SELECT expires_at FROM user_tokens WHERE user_id = ?1 AND revoked_at IS NULL")?;
+    let now = Utc::now();
+    let rows = stmt.query_map([user_id], |r| r.get::<_, Option<String>>(0))?;
+    let mut active = 0;
+    for row in rows {
+        match row? {
+            None => active += 1,
+            // Same rule as `authenticate`: an unparsable expiry is expired.
+            Some(exp) => {
+                if parse_time(&exp).is_some_and(|t| t > now) {
+                    active += 1;
+                }
+            }
+        }
+    }
+    Ok(active)
+}
+
+/// `GET /api/me/tokens`
+pub(crate) async fn list_my_tokens(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    root: Option<Extension<crate::users::RootAdminAuth>>,
+) -> Response {
+    let conn = lock_db(&state);
+    let user_id = match require_self_user(&conn, &user, root.as_ref().map(|e| &e.0)) {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
+    match load_tokens(&conn, &user_id) {
+        Ok(tokens) => (StatusCode::OK, Json(UserTokens { tokens })).into_response(),
+        Err(err) => db_error(err),
+    }
+}
+
+/// `POST /api/me/tokens`
+pub(crate) async fn create_my_token(
+    State(state): State<AppState>,
+    Extension(user): Extension<CurrentUser>,
+    root: Option<Extension<crate::users::RootAdminAuth>>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
+    let conn = lock_db(&state);
+    let user_id = match require_self_user(&conn, &user, root.as_ref().map(|e| &e.0)) {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
+    let req: robroz_contract::CreateMyToken = match parse_body_with(&headers, &body, true) {
+        Ok(v) => v,
+        Err(resp) => return *resp,
+    };
+    issue_token(&conn, user_id, req.into(), true)
+}
+
 /// `DELETE /api/tokens/{id}`
 pub(crate) async fn revoke_token(
     State(state): State<AppState>,
     Extension(user): Extension<CurrentUser>,
+    root: Option<Extension<crate::users::RootAdminAuth>>,
     AxumPath(token_id): AxumPath<String>,
 ) -> Response {
     let conn = lock_db(&state);
-    if let Err(resp) = require_admin(&conn, &user) {
-        return *resp;
-    }
-    let exists: rusqlite::Result<bool> = conn
+    let owner: Option<String> = match conn
         .query_row(
-            "SELECT 1 FROM user_tokens WHERE id = ?1",
+            "SELECT user_id FROM user_tokens WHERE id = ?1",
             [&token_id],
-            |_| Ok(()),
+            |r| r.get(0),
         )
         .optional()
-        .map(|v| v.is_some());
-    match exists {
-        Ok(true) => {}
-        Ok(false) => return error_response(StatusCode::NOT_FOUND, host_text::TOKEN_NOT_FOUND),
+    {
+        Ok(v) => v,
         Err(err) => return db_error(err),
+    };
+    let mut db_err = None;
+    let decision = robroz_contract::decide_caller_token_revoke(
+        caller(&user, root.as_ref().map(|e| &e.0)),
+        owner.as_deref(),
+        |id| match users::load(&conn, id) {
+            Ok(found) => found.map(|(_, role)| role == UserRole::Admin),
+            Err(err) => {
+                db_err = Some(err);
+                None
+            }
+        },
+    );
+    if let Some(err) = db_err {
+        return db_error(err);
+    }
+    match decision {
+        robroz_contract::TokenRevokeDecision::Allow => {}
+        robroz_contract::TokenRevokeDecision::NotFound => {
+            return error_response(StatusCode::NOT_FOUND, host_text::TOKEN_NOT_FOUND)
+        }
+        robroz_contract::TokenRevokeDecision::NotTokenOwner => return not_token_owner(),
     }
     if let Err(err) = conn.execute(
         "UPDATE user_tokens SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",

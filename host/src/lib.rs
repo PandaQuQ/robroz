@@ -488,6 +488,10 @@ fn router_from(state: AppState) -> Router {
     Router::new()
         .route("/api/me", get(users::me))
         .route(
+            "/api/me/tokens",
+            post(user_tokens::create_my_token).get(user_tokens::list_my_tokens),
+        )
+        .route(
             "/api/users",
             post(user_tokens::create_user).get(user_tokens::list_users),
         )

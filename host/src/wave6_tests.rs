@@ -511,14 +511,16 @@ async fn tokens_are_revocable_individually_and_immediately() {
 async fn unauthenticated_is_401_and_member_is_403_on_admin_endpoints() {
     let s = Server::start("authz", Some(ENV)).await;
     let b = admin_creates_user(&s, "Bee", None).await;
-    let (bt, bid) = issue(&s, &b, json!({})).await;
+    let (bt, _) = issue(&s, &b, json!({})).await;
+    let c = admin_creates_user(&s, "Cee", None).await;
+    let (_, cid) = issue(&s, &c, json!({})).await;
 
     for (m, p) in [
         ("GET", "/api/users".to_string()),
         ("POST", "/api/users".to_string()),
         ("GET", format!("/api/users/{b}/tokens")),
         ("POST", format!("/api/users/{b}/tokens")),
-        ("DELETE", format!("/api/tokens/{bid}")),
+        ("DELETE", format!("/api/tokens/{cid}")),
     ] {
         for bearer in [None, Some("wrong-token-0123456789")] {
             let (st, v, _) = s.call(m, &p, bearer, Some(json!({"name": "Zed"}))).await;
@@ -527,7 +529,13 @@ async fn unauthenticated_is_401_and_member_is_403_on_admin_endpoints() {
         }
         let (st, v, _) = s.call(m, &p, Some(&bt), Some(json!({"name": "Zed"}))).await;
         assert_eq!(st, StatusCode::FORBIDDEN, "{m} {p}");
-        assert_eq!(v["code"], "not_admin", "{m} {p}");
+        // Since contract-v0.4.10, revoking another user's token is not_token_owner.
+        let expected = if m == "DELETE" {
+            "not_token_owner"
+        } else {
+            "not_admin"
+        };
+        assert_eq!(v["code"], expected, "{m} {p}");
     }
 
     // Unknown user: 404 for admin, but 403 first for a member.
@@ -560,7 +568,7 @@ async fn unauthenticated_is_401_and_member_is_403_on_admin_endpoints() {
     // Unknown token: member gets 403 before 404.
     let (st, v, _) = s.call("DELETE", "/api/tokens/nope", Some(&bt), None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    assert_eq!(v["code"], "not_admin");
+    assert_eq!(v["code"], "not_token_owner");
 
     // 404 before 400 on token creation.
     let (st, v, _) = s
@@ -1018,3 +1026,6 @@ async fn unique_user_name_collision_through_http_is_409() {
     assert_eq!(st, StatusCode::CONFLICT, "{raw}");
     assert_eq!(v["code"], "user_name_taken");
 }
+
+#[path = "wave6_self_tests.rs"]
+mod self_tests;

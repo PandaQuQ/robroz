@@ -49,6 +49,11 @@ impl CurrentUser {
     }
 }
 
+/// Marks a request authenticated by the env admin token, or made on open
+/// loopback when no env token is set. A per-user token never sets this mark.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RootAdminAuth;
+
 /// Puts the caller on the request. Runs after the bearer check, so with a
 /// token set only a request with that token gets here.
 pub(crate) async fn identify(mut request: Request, next: Next) -> Response {
@@ -56,6 +61,7 @@ pub(crate) async fn identify(mut request: Request, next: Next) -> Response {
         request
             .extensions_mut()
             .insert(CurrentUser::bootstrap_admin());
+        request.extensions_mut().insert(RootAdminAuth);
     }
     next.run(request).await
 }
