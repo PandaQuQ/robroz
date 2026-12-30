@@ -150,6 +150,23 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         "bro_description_too_long",
     ),
     (host_text::BRO_PAUSED, "bro_paused"),
+    (
+        host_text::DELEGATION_NOT_ACCEPTED,
+        "delegation_not_accepted",
+    ),
+    (host_text::DELEGATION_CYCLE, "delegation_cycle"),
+    (
+        host_text::DELEGATION_LIMIT_REACHED,
+        "delegation_limit_reached",
+    ),
+    (
+        host_text::DELEGATION_DEPTH_EXCEEDED,
+        "delegation_depth_exceeded",
+    ),
+    (
+        host_text::DELEGATION_PROMPT_TOO_LONG,
+        "delegation_prompt_too_long",
+    ),
     (host_text::BRO_ID_RESERVED, "bro_id_reserved"),
     (host_text::UNKNOWN_BRO, "unknown_bro"),
     (host_text::TASK_NOT_FOUND, "task_not_found"),
