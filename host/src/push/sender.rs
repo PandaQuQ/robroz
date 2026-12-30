@@ -197,9 +197,8 @@ pub(crate) fn prune_revoked_or_expired_token_subscriptions(
     conn: &Connection,
     now: DateTime<Utc>,
 ) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT token_id FROM push_subscriptions WHERE token_id != ?1",
-    )?;
+    let mut stmt =
+        conn.prepare("SELECT DISTINCT token_id FROM push_subscriptions WHERE token_id != ?1")?;
     let token_ids: Vec<String> = stmt
         .query_map([BOOTSTRAP_ADMIN_ID], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -214,6 +213,7 @@ pub(crate) fn prune_revoked_or_expired_token_subscriptions(
 /// Recipients for an ordinary `delivery` event in `group_id`:
 /// - In a DM, only `dm_user_id`.
 /// - Otherwise, the group creator and the owners of its current bros.
+///
 /// An admin who neither created the group nor owns a bro in it is excluded.
 fn delivery_recipients(conn: &Connection, group_id: &str) -> rusqlite::Result<Vec<String>> {
     let row: Option<(Option<String>, Option<String>)> = conn
@@ -257,8 +257,7 @@ fn enqueue_for_user(
     source_id: &str,
     now_ms: i64,
 ) -> rusqlite::Result<()> {
-    if groups::user_can_see_group(conn, group_id, &CurrentUser(user_id.to_string()))?
-        != Some(true)
+    if groups::user_can_see_group(conn, group_id, &CurrentUser(user_id.to_string()))? != Some(true)
     {
         return Ok(());
     }
@@ -348,31 +347,32 @@ pub(crate) fn scan_new_events(conn: &Connection, now: DateTime<Utc>) -> rusqlite
                )
              ORDER BY a.created_at ASC, a.rowid ASC",
         )?;
-        let rows: Vec<(
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-            Option<String>,
-            i64,
-            i64,
-        )> = stmt
+        struct ApprovalScanRow {
+            id: String,
+            group_id: String,
+            subject_kind: Option<String>,
+            expires_at: Option<String>,
+            owner_id: String,
+            delegated_by: Option<String>,
+            turn_hidden: i64,
+            turn_silent: i64,
+        }
+        let rows: Vec<ApprovalScanRow> = stmt
             .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
+                Ok(ApprovalScanRow {
+                    id: r.get(0)?,
+                    group_id: r.get(1)?,
+                    subject_kind: r.get(2)?,
+                    expires_at: r.get(3)?,
+                    owner_id: r.get(4)?,
+                    delegated_by: r.get(5)?,
+                    turn_hidden: r.get(6)?,
+                    turn_silent: r.get(7)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        for (
+        for ApprovalScanRow {
             id,
             group_id,
             subject_kind,
@@ -381,7 +381,7 @@ pub(crate) fn scan_new_events(conn: &Connection, now: DateTime<Utc>) -> rusqlite
             delegated_by,
             turn_hidden,
             turn_silent,
-        ) in rows
+        } in rows
         {
             let key = format!("approval:{id}");
             conn.execute(
@@ -433,7 +433,9 @@ pub(crate) fn scan_new_events(conn: &Connection, now: DateTime<Utc>) -> rusqlite
              ORDER BY cc.created_at ASC, cc.rowid ASC",
         )?;
         let rows: Vec<(String, String, String, i64, i64)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         for (id, group_id, owner_id, turn_hidden, turn_silent) in rows {
@@ -687,13 +689,8 @@ pub(crate) fn push_once(
             }
 
             // Drop coalesced/pending notification if the card was already answered/expired.
-            if !source_still_actionable(
-                &conn,
-                &item.source_table,
-                &item.source_id,
-                item.kind,
-                now,
-            )? {
+            if !source_still_actionable(&conn, &item.source_table, &item.source_id, item.kind, now)?
+            {
                 conn.execute("DELETE FROM push_pending WHERE id = ?1", [&item.id])?;
                 continue;
             }
@@ -772,7 +769,10 @@ pub(crate) fn push_once(
             let authorization = match runtime.vapid.authorization_header(&endpoint, now_unix) {
                 Ok(h) => h,
                 Err(_) => {
-                    eprintln!("push: sub={} reason=vapid_sign_failed", item.subscription_id);
+                    eprintln!(
+                        "push: sub={} reason=vapid_sign_failed",
+                        item.subscription_id
+                    );
                     conn.execute("DELETE FROM push_pending WHERE id = ?1", [&item.id])?;
                     continue;
                 }

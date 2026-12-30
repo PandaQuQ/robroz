@@ -195,8 +195,8 @@ pub(crate) fn decrypt_aes128gcm(
     }
     let mut as_public_bytes = [0u8; 65];
     as_public_bytes.copy_from_slice(&body[21..86]);
-    let as_public =
-        PublicKey::from_sec1_bytes(&as_public_bytes).map_err(|_| "invalid as_public".to_string())?;
+    let as_public = PublicKey::from_sec1_bytes(&as_public_bytes)
+        .map_err(|_| "invalid as_public".to_string())?;
 
     let ua_point = ua_secret.public_key().to_sec1_point(false);
     let mut ua_public_bytes = [0u8; 65];

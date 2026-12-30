@@ -36,9 +36,7 @@ use crate::push::vapid::VapidKeyPair;
 use crate::users::{self, CurrentTokenId, CurrentUser};
 use crate::{db_error, lock_db, new_id, now_rfc3339, AppState};
 
-pub(crate) use sender::{
-    delete_subscriptions_for_token, migrate, push_once,
-};
+pub(crate) use sender::{delete_subscriptions_for_token, migrate, push_once};
 
 /// Tracks live SSE streams per `(token_id, group_id)`.
 #[derive(Clone, Default)]
@@ -151,10 +149,8 @@ pub(crate) async fn get_vapid_public_key(
         public_key: state.push.vapid.public_key_b64().to_string(),
     };
     let mut resp = (StatusCode::OK, crate::extract::Json(body)).into_response();
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -398,3 +394,6 @@ pub(crate) async fn delete_subscription(
     }
     StatusCode::NO_CONTENT.into_response()
 }
+
+#[cfg(test)]
+mod tests;

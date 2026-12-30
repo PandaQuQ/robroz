@@ -133,7 +133,11 @@ impl VapidKeyPair {
         let content = match std::fs::read_to_string(path) {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LoadError::NotFound),
-            Err(e) => return Err(LoadError::Other(format!("failed to read VAPID key file: {e}"))),
+            Err(e) => {
+                return Err(LoadError::Other(format!(
+                    "failed to read VAPID key file: {e}"
+                )))
+            }
         };
         let trimmed = content.trim();
         let raw = URL_SAFE_NO_PAD
@@ -170,12 +174,10 @@ impl VapidKeyPair {
             "exp": now_unix.saturating_add(VAPID_JWT_LIFETIME_SECS),
             "sub": VAPID_SUBJECT,
         });
-        let header_b64 = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&header).map_err(|e| format!("jwt header encode: {e}"))?,
-        );
-        let claims_b64 = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&claims).map_err(|e| format!("jwt claims encode: {e}"))?,
-        );
+        let header_b64 = URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&header).map_err(|e| format!("jwt header encode: {e}"))?);
+        let claims_b64 = URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&claims).map_err(|e| format!("jwt claims encode: {e}"))?);
         let signing_input = format!("{header_b64}.{claims_b64}");
         let signing_key = SigningKey::from(&self.secret);
         let sig: Signature = signing_key.sign(signing_input.as_bytes());

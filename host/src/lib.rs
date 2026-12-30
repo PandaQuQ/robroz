@@ -165,11 +165,7 @@ impl Host {
         // After schema setup so a WAL or SHM created on open is also 0600.
         tighten_db_file_mode(db_path);
         let push = push::PushRuntime::open(db_path).map_err(|msg| {
-            rusqlite::Error::FromSqlConversionFailure(
-                0,
-                rusqlite::types::Type::Text,
-                msg.into(),
-            )
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, msg.into())
         })?;
         Ok(Self {
             db: Arc::new(Mutex::new(conn)),
