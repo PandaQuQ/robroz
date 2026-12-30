@@ -864,3 +864,157 @@ fn base64url_matches_known_vectors() {
     assert_eq!(enc(b"foo"), "Zm9v");
     assert_eq!(enc(&[0xfb, 0xff]), "-_8");
 }
+
+// ---------------------------------------------------------------------------
+// Unique user names
+// ---------------------------------------------------------------------------
+
+fn has_user_name_index(conn: &Connection) -> bool {
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_index_list('users')
+             WHERE name = 'idx_users_name_unique' AND [unique] = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    n == 1
+}
+
+#[test]
+fn unique_user_name_migration_succeeds_on_clean_db() {
+    let dir = TempDir::new("idx-clean");
+    let db = dir.0.join("robroz.db");
+    drop(open_host(&dir, &db, Some(ENV)));
+    let conn = Connection::open(&db).unwrap();
+    // A database from before the index existed.
+    conn.execute_batch("DROP INDEX idx_users_name_unique;")
+        .unwrap();
+    crate::users::insert_for_test(&conn, "u-1", "Bee", "member");
+    crate::users::insert_for_test(&conn, "u-2", "bee", "member");
+    assert!(!has_user_name_index(&conn));
+    drop(conn);
+
+    drop(open_host(&dir, &db, Some(ENV)));
+    let conn = Connection::open(&db).unwrap();
+    assert!(has_user_name_index(&conn));
+    let cols: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_index_info('idx_users_name_unique')")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(cols, ["name"]);
+    // Idempotent.
+    crate::user_tokens::migrate(&conn).unwrap();
+    assert!(has_user_name_index(&conn));
+}
+
+#[test]
+fn unique_user_name_migration_fails_on_existing_duplicates() {
+    let dir = TempDir::new("idx-dup");
+    let db = dir.0.join("robroz.db");
+    drop(open_host(&dir, &db, Some(ENV)));
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("DROP INDEX idx_users_name_unique;")
+        .unwrap();
+    crate::users::insert_for_test(&conn, "u-dup-1", "Private Name", "member");
+    crate::users::insert_for_test(&conn, "u-dup-2", "Private Name", "member");
+    crate::users::insert_for_test(&conn, "u-ok", "Other", "member");
+    drop(conn);
+
+    let err = match Host::open(&db, dir.0.join("vols"), "robroz-runner:local") {
+        Ok(_) => panic!("opening a database with duplicate user names must fail"),
+        Err(err) => err.to_string(),
+    };
+    assert!(
+        err.contains("2 existing users have duplicate names"),
+        "{err}"
+    );
+    assert!(err.contains("u-dup-1") && err.contains("u-dup-2"), "{err}");
+    assert!(!err.contains("u-ok"), "{err}");
+    assert!(!err.contains("Private Name"), "{err}");
+
+    let conn = Connection::open(&db).unwrap();
+    assert!(!has_user_name_index(&conn));
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id IN ('u-dup-1', 'u-dup-2')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 2);
+
+    // Once the duplicate is resolved, the migration succeeds.
+    conn.execute("UPDATE users SET name = 'Renamed' WHERE id = 'u-dup-2'", [])
+        .unwrap();
+    drop(conn);
+    drop(open_host(&dir, &db, Some(ENV)));
+    assert!(has_user_name_index(&Connection::open(&db).unwrap()));
+}
+
+#[tokio::test]
+async fn unique_user_name_constraint_on_insert_maps_to_409() {
+    // Bypasses the pre-insert check, as a concurrent insert would.
+    let conn = Connection::open_in_memory().unwrap();
+    crate::init_schema(&conn).unwrap();
+    crate::user_tokens::insert_user_for_test(&conn, "u-1", "Bee")
+        .map_err(|r| r.status())
+        .unwrap();
+    crate::user_tokens::insert_user_for_test(&conn, "u-2", "bee")
+        .map_err(|r| r.status())
+        .unwrap();
+
+    let resp = crate::user_tokens::insert_user_for_test(&conn, "u-3", "Bee").unwrap_err();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["error"], robroz_contract::host_text::USER_NAME_TAKEN);
+    assert_eq!(
+        robroz_contract::error_codes::code_for_message(v["error"].as_str().unwrap()),
+        Some("user_name_taken")
+    );
+
+    // A primary-key conflict is not a duplicate name.
+    let resp = crate::user_tokens::insert_user_for_test(&conn, "u-1", "Different").unwrap_err();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id IN ('u-1', 'u-2', 'u-3')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 2);
+}
+
+#[tokio::test]
+async fn unique_user_name_collision_through_http_is_409() {
+    let s = Server::start("idx-http", Some(ENV)).await;
+    // Make the first insert look like a race: the database inserts a user
+    // with the same name before the new row is written. Recursive inserts are
+    // prevented by the trigger's WHEN clause.
+    s.conn()
+        .execute_batch(
+            "CREATE TRIGGER test_race_user BEFORE INSERT ON users
+             WHEN NEW.id <> 'race-existing'
+               AND NOT EXISTS (SELECT 1 FROM users WHERE id = 'race-existing')
+             BEGIN
+                 INSERT INTO users (id, name, role, created_at)
+                 VALUES ('race-existing', NEW.name, 'member', NEW.created_at);
+             END;",
+        )
+        .unwrap();
+    let (st, v, raw) = s
+        .call(
+            "POST",
+            "/api/users",
+            Some(ENV),
+            Some(json!({"name": " Race "})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{raw}");
+    assert_eq!(v["code"], "user_name_taken");
+}

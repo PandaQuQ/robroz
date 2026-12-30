@@ -48,9 +48,42 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS user_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_user_tokens_user ON user_tokens (user_id);";
 
-/// Adds `user_tokens`. Additive and idempotent.
+/// Adds `user_tokens` and the unique index on `users.name`. Additive and
+/// idempotent.
+///
+/// The index is on the stored name with the default binary collation:
+/// `POST /api/users` stores trimmed names, and names that differ only in case
+/// are different. If existing users already share a name, the migration fails
+/// before changing anything. The error names the count and the user ids, never
+/// the names themselves.
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(SCHEMA)
+    let duplicate_ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM users
+             WHERE name IN (
+                 SELECT name FROM users GROUP BY name COLLATE BINARY HAVING COUNT(*) > 1
+             )
+             ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    if !duplicate_ids.is_empty() {
+        let message = format!(
+            "cannot create unique index on users.name: {} existing users have duplicate names (user ids: {}); rename these users and restart the host",
+            duplicate_ids.len(),
+            duplicate_ids.join(", ")
+        );
+        eprintln!("robroz-host: migration failed: {message}");
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+            Some(message),
+        ));
+    }
+    conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name_unique ON users (name COLLATE BINARY);",
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -281,11 +314,8 @@ pub(crate) async fn create_user(
     let role = req.role.unwrap_or(UserRole::Member);
     let id = new_id();
     let created_at = now_rfc3339();
-    if let Err(err) = conn.execute(
-        "INSERT INTO users (id, name, role, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![id, name, role_str(role), created_at],
-    ) {
-        return db_error(err);
+    if let Err(resp) = insert_user(&conn, &id, name, role, &created_at) {
+        return *resp;
     }
     (
         StatusCode::CREATED,
@@ -297,6 +327,34 @@ pub(crate) async fn create_user(
         }),
     )
         .into_response()
+}
+
+/// Inserts a user. A violation of the unique index on `users.name` is the
+/// same 409 `user_name_taken` as the check before the insert (backstop for a
+/// concurrent insert). Other errors, including a duplicate id, stay 500.
+fn insert_user(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    role: UserRole,
+    created_at: &str,
+) -> Result<(), Box<Response>> {
+    match conn.execute(
+        "INSERT INTO users (id, name, role, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, name, role_str(role), created_at],
+    ) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(err, Some(message)))
+            if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                && message == "UNIQUE constraint failed: users.name" =>
+        {
+            Err(Box::new(error_response(
+                StatusCode::CONFLICT,
+                host_text::USER_NAME_TAKEN,
+            )))
+        }
+        Err(err) => Err(Box::new(db_error(err))),
+    }
 }
 
 /// `GET /api/users`
@@ -487,4 +545,13 @@ pub(crate) async fn revoke_token(
         return db_error(err);
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg(test)]
+pub(crate) fn insert_user_for_test(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+) -> Result<(), Box<Response>> {
+    insert_user(conn, id, name, UserRole::Member, "2026-12-30T00:00:00.000Z")
 }
