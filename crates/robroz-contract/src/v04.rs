@@ -162,6 +162,12 @@ pub struct CrossSessionTask {
     pub created_at: String,
     pub updated_at: String,
     pub deep_link: String,
+    /// contract-v0.4.12: why a task was cancelled.
+    /// [`crate::TASK_CANCELED_BRO_DELETED`] (`"bro_deleted"`) means the task's bro
+    /// was deleted; see [`crate::TaskCancellation`]. A string, so clients accept
+    /// future reasons. Absent from an older host and omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canceled_reason: Option<String>,
 }
 
 /// `GET /api/tasks` response body, newest `updatedAt` first.

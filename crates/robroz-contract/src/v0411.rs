@@ -423,6 +423,9 @@ pub const TASK_CANCELED_BRO_DELETED: &str = "bro_deleted";
 
 /// Optional cancellation field added to task status events and to items of
 /// `GET /api/tasks`.
+///
+/// Since contract-v0.4.12, [`crate::Event::Status`] and [`crate::CrossSessionTask`]
+/// carry this field directly.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskCancellation {

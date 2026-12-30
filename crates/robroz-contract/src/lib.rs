@@ -30,6 +30,8 @@ pub mod v0410;
 pub use v0410::*;
 pub mod v0411;
 pub use v0411::*;
+#[cfg(test)]
+mod v0412;
 
 pub use card_codes::{ApprovalReasonCode, ProgressCode, ProgressData, ProgressParams};
 pub use codes::{
@@ -1616,6 +1618,12 @@ pub enum Event {
         /// still queued and from older hosts, so old JSON is unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         started_at: Option<String>,
+        /// contract-v0.4.12: why a task was cancelled.
+        /// [`crate::TASK_CANCELED_BRO_DELETED`] (`"bro_deleted"`) means the task's bro
+        /// was deleted; see [`crate::TaskCancellation`]. A string, so clients accept
+        /// future reasons. Absent from an older host and omitted when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        canceled_reason: Option<String>,
     },
     #[serde(rename = "delivery")]
     Delivery {
@@ -2488,6 +2496,7 @@ mod tests {
                 progress_code: None,
                 progress_params: None,
                 started_at: None,
+                canceled_reason: None,
             },
             serde_json::json!({
                 "type": "status",
@@ -2525,6 +2534,7 @@ mod tests {
             progress_code: None,
             progress_params: None,
             started_at: Some("2026-10-03T19:00:02.000Z".into()),
+            canceled_reason: None,
         };
         let json = serde_json::to_value(&running).unwrap();
         assert_eq!(json["startedAt"], "2026-10-03T19:00:02.000Z");
@@ -2573,6 +2583,7 @@ mod tests {
             progress_code: None,
             progress_params: None,
             started_at: None,
+            canceled_reason: None,
         };
         let json = serde_json::to_value(&blocked).unwrap();
         assert_eq!(json["waitingFor"], "approval");
@@ -2596,6 +2607,7 @@ mod tests {
             progress_code: None,
             progress_params: None,
             started_at: None,
+            canceled_reason: None,
         };
         assert_eq!(
             serde_json::to_value(&takeover).unwrap()["waitingFor"],
@@ -2640,6 +2652,7 @@ mod tests {
             progress_code: None,
             progress_params: None,
             started_at: None,
+            canceled_reason: None,
         };
         let json = serde_json::to_value(&running).unwrap();
         assert_eq!(json["progress"], "在沙箱里跑");
@@ -2751,6 +2764,7 @@ mod tests {
             progress_code: None,
             progress_params: None,
             started_at: None,
+            canceled_reason: None,
         };
         assert_round_trip(
             &failed,

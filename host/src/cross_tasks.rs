@@ -186,6 +186,7 @@ pub(crate) async fn list_tasks(
                 created_at: row.get(8)?,
                 updated_at: row.get(9)?,
                 deep_link,
+                canceled_reason: None,
             });
         }
         let next_cursor = if has_more {
