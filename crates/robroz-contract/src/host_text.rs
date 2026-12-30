@@ -231,6 +231,24 @@ pub const OPTION_BOARD_NOT_FOUND: &str = "选项板不存在";
 pub const OPTION_BOARD_ALREADY_ANSWERED: &str = "这个选项板已经选过了";
 /// option_board_answer_invalid (`contract-v0.4.14`, 400).
 pub const OPTION_BOARD_ANSWER_INVALID: &str = "选项板的选择不对";
+/// push_endpoint_too_long (`contract-v0.4.15`, 400).
+pub const PUSH_ENDPOINT_TOO_LONG: &str = "推送订阅地址不能超过 2048 字节";
+/// push_endpoint_invalid (`contract-v0.4.15`, 400).
+pub const PUSH_ENDPOINT_INVALID: &str = "推送订阅地址格式不对";
+/// push_endpoint_forbidden (`contract-v0.4.15`, 400).
+pub const PUSH_ENDPOINT_FORBIDDEN: &str = "推送订阅地址不能指向本机、内网或 IP 地址";
+/// push_keys_invalid (`contract-v0.4.15`, 400).
+pub const PUSH_KEYS_INVALID: &str = "推送订阅的密钥不对";
+/// push_expiration_invalid (`contract-v0.4.15`, 400).
+pub const PUSH_EXPIRATION_INVALID: &str = "推送订阅已过期";
+/// push_subscription_not_found (`contract-v0.4.15`, 404).
+pub const PUSH_SUBSCRIPTION_NOT_FOUND: &str = "推送订阅不存在";
+/// push_subscription_conflict (`contract-v0.4.15`, 409).
+pub const PUSH_SUBSCRIPTION_CONFLICT: &str = "这个推送订阅已属于其他用户";
+/// push_subscription_limit_reached (`contract-v0.4.15`, 409).
+pub const PUSH_SUBSCRIPTION_LIMIT_REACHED: &str = "推送订阅数量已达上限";
+/// push_user_record_missing (`contract-v0.4.15`, 403).
+pub const PUSH_USER_RECORD_MISSING: &str = "当前用户没有记录，无法使用推送";
 /// The requested bro id is reserved (`contract-v0.4.11`, 400).
 pub const BRO_ID_RESERVED: &str = "该 bro id 为保留值";
 /// Memory scope names a bro that does not exist.
@@ -593,6 +611,18 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
         OPTION_BOARD_ALREADY_ANSWERED,
     ),
     ("OPTION_BOARD_ANSWER_INVALID", OPTION_BOARD_ANSWER_INVALID),
+    ("PUSH_ENDPOINT_TOO_LONG", PUSH_ENDPOINT_TOO_LONG),
+    ("PUSH_ENDPOINT_INVALID", PUSH_ENDPOINT_INVALID),
+    ("PUSH_ENDPOINT_FORBIDDEN", PUSH_ENDPOINT_FORBIDDEN),
+    ("PUSH_KEYS_INVALID", PUSH_KEYS_INVALID),
+    ("PUSH_EXPIRATION_INVALID", PUSH_EXPIRATION_INVALID),
+    ("PUSH_SUBSCRIPTION_NOT_FOUND", PUSH_SUBSCRIPTION_NOT_FOUND),
+    ("PUSH_SUBSCRIPTION_CONFLICT", PUSH_SUBSCRIPTION_CONFLICT),
+    (
+        "PUSH_SUBSCRIPTION_LIMIT_REACHED",
+        PUSH_SUBSCRIPTION_LIMIT_REACHED,
+    ),
+    ("PUSH_USER_RECORD_MISSING", PUSH_USER_RECORD_MISSING),
     ("BRO_ID_RESERVED", BRO_ID_RESERVED),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),
