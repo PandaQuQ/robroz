@@ -114,6 +114,7 @@ crate 名固定为：`robroz-skin-macos`（Liquid Glass）、`robroz-skin-fluent
 - 安卓走哪条路还待定：iced 原生安卓，还是把网页版做成 PWA。等平台外观库那一轮开头的半天验证结束，由 PM 再定。crate 名已经定为 `robroz-skin-material`，和安卓客户端一起进第二期，这两项不再待定。
 - 不把第一期的 Rust runner 默认换成外部 CLI。「本地 agent 按 bot 接入」若要做，只能作为可选接入方式另议。
 - 下列客户端形态在 `docs/reference-features.md` 的附录里仍是待定，不列入第二期表：Apple Watch、iPhone Task sheet / iPad 分栏、嵌入式 Task 面板、macOS / Windows Quick Chat、SSH 终端客户端。
+- 「暂停整个部门」从「之后 1：把 Bot 当联系人管理」里拆出来，暂不做：现在没有「部门」的数据模型。`contract-v0.4.11` 只做暂停单个 bot 和暂停调用者自己的全部 bot（`pause-all`）。等部门有了数据模型再做。
 - 多租户不在第一期，也还没有排进第二期，等 Panda 或 PM 另定。
 - 域名买不买不在本路线图里，等 Panda 有空再定。
 - OpenMausBot `enterprise/` 以及仅在商业许可下出现的能力（白标、公司 SSO、托管登录适配、许可制月度支出上限等）不参考、不列入。
