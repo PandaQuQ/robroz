@@ -167,20 +167,10 @@ fn parse_resume(raw: Option<&str>) -> Result<Resume, ()> {
 }
 
 /// One batch of frames: every card in order, the cursor on the last one.
+#[cfg(test)]
 fn batch(cards: Vec<TimedEvent>, cursor: i64) -> Vec<SseEvent> {
     let ids = frame_ids(cards.len(), cursor);
     cards.iter().zip(ids).map(|(t, id)| to_sse(t, id)).collect()
-}
-
-/// [`batch`], led by a resync frame when the batch is a snapshot sent in
-/// place of a replay the log can no longer give.
-fn frames(resync: bool, cards: Vec<TimedEvent>, cursor: i64) -> Vec<SseEvent> {
-    let mut out = Vec::with_capacity(cards.len() + usize::from(resync));
-    if resync {
-        out.push(resync_frame());
-    }
-    out.extend(batch(cards, cursor));
-    out
 }
 
 /// The `data:` of the resync frame.
@@ -211,8 +201,7 @@ fn frame_ids(n: usize, cursor: i64) -> Vec<Option<i64>> {
     (0..n).map(|i| (i + 1 == n).then_some(cursor)).collect()
 }
 
-fn to_sse(t: &TimedEvent, id: Option<i64>) -> SseEvent {
-    let value = serde_json::to_value(&t.event).expect("contract events serialise");
+fn value_to_sse(value: &serde_json::Value, id: Option<i64>) -> SseEvent {
     let name = value["type"].as_str().unwrap_or("event").to_string();
     let sse = SseEvent::default().event(name).data(value.to_string());
     match id {
@@ -221,8 +210,84 @@ fn to_sse(t: &TimedEvent, id: Option<i64>) -> SseEvent {
     }
 }
 
+#[cfg(test)]
+fn to_sse(t: &TimedEvent, id: Option<i64>) -> SseEvent {
+    let value = serde_json::to_value(&t.event).expect("contract events serialise");
+    value_to_sse(&value, id)
+}
+
+fn frames_from_values(resync: bool, values: Vec<serde_json::Value>, cursor: i64) -> Vec<SseEvent> {
+    let mut out = Vec::with_capacity(values.len() + usize::from(resync));
+    if resync {
+        out.push(resync_frame());
+    }
+    let ids = frame_ids(values.len(), cursor);
+    out.extend(values.iter().zip(ids).map(|(v, id)| value_to_sse(v, id)));
+    out
+}
+
+fn merge_stream_values(
+    cards: Vec<TimedEvent>,
+    delegations: Vec<(String, String, serde_json::Value)>,
+) -> Vec<serde_json::Value> {
+    let mut values: Vec<serde_json::Value> = cards
+        .into_iter()
+        .map(|t| serde_json::to_value(&t.event).expect("contract events serialise"))
+        .collect();
+    values.extend(delegations.into_iter().map(|(_, _, v)| v));
+    values
+}
+
+fn first_batch_values(
+    conn: &Connection,
+    group_id: &str,
+    resume: &Resume,
+) -> rusqlite::Result<Option<(Vec<serde_json::Value>, i64)>> {
+    let head = event_log::head(conn)?;
+    let (cards, delegations) = match resume {
+        Resume::Seq(after) if event_log::replayable(conn, *after)? => {
+            match event_log::changed_since(conn, group_id, *after)? {
+                Some((ids, _)) => (
+                    group_cards(conn, group_id, Cards::Only(&ids))?,
+                    crate::delegations::group_delegation_events(conn, group_id, Cards::Only(&ids))?,
+                ),
+                None => (group_exists(conn, group_id)?.then(Vec::new), Vec::new()),
+            }
+        }
+        Resume::Legacy(at) => (
+            group_cards(conn, group_id, Cards::Since(at))?,
+            crate::delegations::group_delegation_events(conn, group_id, Cards::Since(at))?,
+        ),
+        Resume::Seq(_) | Resume::Fresh => (
+            group_cards(conn, group_id, Cards::All)?,
+            crate::delegations::group_delegation_events(conn, group_id, Cards::All)?,
+        ),
+    };
+    Ok(cards.map(|cards| (merge_stream_values(cards, delegations), head)))
+}
+
+fn next_batch_values(
+    conn: &Connection,
+    group_id: &str,
+    cursor: i64,
+) -> rusqlite::Result<Option<(Vec<serde_json::Value>, i64)>> {
+    if !event_log::replayable(conn, cursor)? {
+        return first_batch_values(conn, group_id, &Resume::Fresh);
+    }
+    let head = event_log::head(conn)?;
+    let (cards, delegations) = match event_log::changed_since(conn, group_id, cursor)? {
+        None => (group_exists(conn, group_id)?.then(Vec::new), Vec::new()),
+        Some((ids, _)) => (
+            group_cards(conn, group_id, Cards::Only(&ids))?,
+            crate::delegations::group_delegation_events(conn, group_id, Cards::Only(&ids))?,
+        ),
+    };
+    Ok(cards.map(|cards| (merge_stream_values(cards, delegations), head)))
+}
+
 /// First batch and the cursor after it, read under one lock so nothing
 /// written meanwhile falls between them. `None` when the group is gone.
+#[cfg(test)]
 fn first_batch(
     conn: &Connection,
     group_id: &str,
@@ -246,6 +311,7 @@ fn first_batch(
 /// What changed after `cursor`, and the new cursor: the log's head, read
 /// under the same lock, so an idle stream keeps up with pruning too.
 /// `Ok(None)` ends the stream (group gone).
+#[cfg(test)]
 fn next_batch(
     conn: &Connection,
     group_id: &str,
@@ -288,8 +354,8 @@ pub(crate) async fn stream_events(
     let first = {
         let conn = lock_db(&state);
         needs_resync(&conn, &resume).and_then(|resync| {
-            Ok(first_batch(&conn, &group_id, &resume)?
-                .map(|(cards, cursor)| (resync, cards, cursor)))
+            Ok(first_batch_values(&conn, &group_id, &resume)?
+                .map(|(values, cursor)| (resync, values, cursor)))
         })
     };
     let (pending, cursor): (VecDeque<SseEvent>, i64) = match first {
@@ -300,7 +366,9 @@ pub(crate) async fn stream_events(
             )
         }
         Err(err) => return crate::db_error(err),
-        Ok(Some((resync, cards, cursor))) => (frames(resync, cards, cursor).into(), cursor),
+        Ok(Some((resync, values, cursor))) => {
+            (frames_from_values(resync, values, cursor).into(), cursor)
+        }
     };
 
     let stream = futures_util::stream::unfold(
@@ -326,13 +394,13 @@ pub(crate) async fn stream_events(
                 let found = {
                     let conn = lock_db(&state);
                     needs_resync(&conn, &Resume::Seq(cursor)).and_then(|resync| {
-                        Ok(next_batch(&conn, &group_id, cursor)?
-                            .map(|(cards, next)| (resync, cards, next)))
+                        Ok(next_batch_values(&conn, &group_id, cursor)?
+                            .map(|(values, next)| (resync, values, next)))
                     })
                 };
                 match found {
-                    Ok(Some((resync, cards, next))) => {
-                        pending.extend(frames(resync, cards, next));
+                    Ok(Some((resync, values, next))) => {
+                        pending.extend(frames_from_values(resync, values, next));
                         cursor = next;
                     }
                     Ok(None) => return None,

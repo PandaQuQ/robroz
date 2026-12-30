@@ -94,6 +94,8 @@ pub struct ToolCtx {
     pub max_rounds: usize,
     /// Steps actually executed during this tool loop (#231).
     pub recorded_steps: Vec<crate::recorded_steps::NewStep>,
+    /// Raw, untruncated external tool/web/file/MCP results received in this step (v0.4.13).
+    pub tool_outputs: Vec<String>,
 }
 
 impl ToolCtx {
@@ -106,6 +108,7 @@ impl ToolCtx {
             cancel: None,
             max_rounds: max_tool_rounds_from_env(),
             recorded_steps: Vec::new(),
+            tool_outputs: Vec::new(),
         }
     }
 
@@ -238,11 +241,18 @@ impl ToolRegistry {
             });
         }
         let text = match call_result {
-            Ok(text) => clip_result(text),
-            Err(err) => format!(
-                "{}{err}",
-                robroz_contract::host_text::TOOL_CALL_FAILED_PREFIX
-            ),
+            Ok(text) => {
+                ctx.tool_outputs.push(text.clone());
+                clip_result(text)
+            }
+            Err(err) => {
+                let err_text = format!(
+                    "{}{err}",
+                    robroz_contract::host_text::TOOL_CALL_FAILED_PREFIX
+                );
+                ctx.tool_outputs.push(err_text.clone());
+                err_text
+            }
         };
         InvokeOutcome::Text(text)
     }

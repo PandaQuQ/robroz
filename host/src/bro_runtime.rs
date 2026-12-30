@@ -10,6 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
+use robroz_contract::v0413::BroRuntimeSettings;
 use robroz_contract::{host_text, BroRuntime, PatchBroRuntime, RuntimeIsolation};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -90,9 +91,19 @@ pub(crate) async fn get_runtime(
         Ok(false) => return error_response(StatusCode::NOT_FOUND, host_text::BRO_NOT_FOUND),
         Err(err) => return db_error(err),
     }
-    match isolation_for_bot(&conn, &bot_id) {
-        Ok(isolation) => (StatusCode::OK, Json(BroRuntime { bot_id, isolation })).into_response(),
-        Err(err) => db_error(err),
+    match (
+        isolation_for_bot(&conn, &bot_id),
+        crate::delegations::accepts_delegations_from_others(&conn, &bot_id),
+    ) {
+        (Ok(isolation), Ok(accept)) => (
+            StatusCode::OK,
+            Json(BroRuntimeSettings {
+                runtime: BroRuntime { bot_id, isolation },
+                accept_delegations_from_others: Some(accept),
+            }),
+        )
+            .into_response(),
+        (Err(err), _) | (_, Err(err)) => db_error(err),
     }
 }
 

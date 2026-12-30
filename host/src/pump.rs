@@ -741,6 +741,11 @@ fn finish_start(
                 Ok::<(), rusqlite::Error>(())
             })?;
         }
+        if !reply.tool_outputs.is_empty() {
+            db.with(|conn| {
+                crate::delegations::record_tool_outputs(conn, &task.id, &reply.tool_outputs)
+            })?;
+        }
         if let Some(pending) = reply.pending {
             let updated_at = newer_than(claimed_at);
             if let Err(err) = crate::mcp_tools::save_pending(control_dir, &pending) {
@@ -977,7 +982,22 @@ fn collect_task(
                 crate::turns::open_bro_round(conn, &task.id, text, &updated_at)?;
             }
             let again_at = newer_than(&updated_at);
-            crate::follow_ups::continue_after_done(conn, &task.id, reply.as_deref(), &again_at)?;
+            let requeued = crate::follow_ups::continue_after_done(
+                conn,
+                &task.id,
+                reply.as_deref(),
+                &again_at,
+            )?;
+            if !requeued {
+                if let Some(text) = reply.as_deref() {
+                    if !crate::turns::is_silent(text) {
+                        crate::delegations::deliver_result_to_parent(
+                            conn, &task.id, text, &again_at,
+                        )?;
+                        crate::delegations::process_directives(conn, &task.id, text, &again_at)?;
+                    }
+                }
+            }
         }
         Ok::<(), rusqlite::Error>(())
     })?;
@@ -1316,6 +1336,7 @@ fn write_reply(
         silent,
         router_failed,
         recorded_steps: ctx.recorded_steps,
+        tool_outputs: ctx.tool_outputs,
     }
 }
 
@@ -1425,6 +1446,8 @@ struct Reply {
     router_failed: bool,
     /// Steps executed during the model/tool loop (#231).
     recorded_steps: Vec<crate::recorded_steps::NewStep>,
+    /// Raw, untruncated tool/web/file/MCP outputs received during this step (v0.4.13).
+    tool_outputs: Vec<String>,
 }
 
 fn block_mcp_task(
