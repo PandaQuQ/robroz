@@ -159,7 +159,7 @@ impl Host {
         volumes_root: impl Into<std::path::PathBuf>,
         image: impl Into<String>,
     ) -> rusqlite::Result<Self> {
-        let conn = Connection::open(db_path)?;
+        let mut conn = Connection::open(db_path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         init_schema(&conn)?;
         // After schema setup so a WAL or SHM created on open is also 0600.
@@ -167,6 +167,7 @@ impl Host {
         let push = push::PushRuntime::open(db_path).map_err(|msg| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, msg.into())
         })?;
+        push::identity::sync(&mut conn, &push.vapid)?;
         Ok(Self {
             db: Arc::new(Mutex::new(conn)),
             volumes_root: volumes_root.into(),

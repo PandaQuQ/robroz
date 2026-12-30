@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A member revoking another user's token through `DELETE /api/tokens/{id}` now gets 403 `not_token_owner` instead of 403 `not_admin`; the status code is unchanged ([#293](https://github.com/PandaQuQ/robroz/pull/293)).
 
+### Fixed
+
+- Host Web Push: when the VAPID key differs from the one recorded at the previous start, the host deletes all push subscriptions and pending push notifications so clients register again.
+
 ### Known issues
 
 - Token generation reads `/dev/urandom` directly, so the host builds only on Unix; switching to `getrandom` for other platforms is tracked in [#291](https://github.com/PandaQuQ/robroz/issues/291).

@@ -7,6 +7,7 @@
 //!   and delivery-only live-SSE suppression per (token, group).
 
 pub(crate) mod crypto;
+pub(crate) mod identity;
 pub(crate) mod sender;
 pub(crate) mod transport;
 pub(crate) mod vapid;
