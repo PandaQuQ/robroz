@@ -197,6 +197,38 @@ pub const DELEGATION_LIMIT_REACHED: &str = "这个任务未完成的委派已达
 pub const DELEGATION_DEPTH_EXCEEDED: &str = "委派层级已达上限";
 /// The delegation prompt is longer than 8000 characters (`contract-v0.4.13`, 400).
 pub const DELEGATION_PROMPT_TOO_LONG: &str = "委派内容不能超过 8000 个字符";
+/// fallback_text_required (`contract-v0.4.14`, 400).
+pub const FALLBACK_TEXT_REQUIRED: &str = "卡片的纯文字替代不能为空";
+/// fallback_text_too_long (`contract-v0.4.14`, 400).
+pub const FALLBACK_TEXT_TOO_LONG: &str = "卡片的纯文字替代不能超过 4000 个字符";
+/// gallery_items_count (`contract-v0.4.14`, 400).
+pub const GALLERY_ITEMS_COUNT: &str = "画廊需要 1 到 9 张图片";
+/// gallery_alt_required (`contract-v0.4.14`, 400).
+pub const GALLERY_ALT_REQUIRED: &str = "画廊里每张图片都要有替代文字";
+/// gallery_alt_too_long (`contract-v0.4.14`, 400).
+pub const GALLERY_ALT_TOO_LONG: &str = "图片替代文字不能超过 200 个字符";
+/// gallery_caption_too_long (`contract-v0.4.14`, 400).
+pub const GALLERY_CAPTION_TOO_LONG: &str = "图片说明不能超过 200 个字符";
+/// gallery_title_too_long (`contract-v0.4.14`, 400).
+pub const GALLERY_TITLE_TOO_LONG: &str = "画廊标题不能超过 80 个字符";
+/// gallery_image_duplicate (`contract-v0.4.14`, 400).
+pub const GALLERY_IMAGE_DUPLICATE: &str = "画廊里的图片重复了";
+/// option_board_question_required (`contract-v0.4.14`, 400).
+pub const OPTION_BOARD_QUESTION_REQUIRED: &str = "请填写选项板的问题";
+/// option_board_question_too_long (`contract-v0.4.14`, 400).
+pub const OPTION_BOARD_QUESTION_TOO_LONG: &str = "选项板的问题不能超过 200 个字符";
+/// option_board_options_count (`contract-v0.4.14`, 400).
+pub const OPTION_BOARD_OPTIONS_COUNT: &str = "选项板需要 2 到 10 个选项";
+/// option_board_option_invalid (`contract-v0.4.14`, 400).
+pub const OPTION_BOARD_OPTION_INVALID: &str = "选项板的选项不对";
+/// option_board_option_duplicate (`contract-v0.4.14`, 400).
+pub const OPTION_BOARD_OPTION_DUPLICATE: &str = "选项板的选项重复了";
+/// option_board_not_found (`contract-v0.4.14`, 404).
+pub const OPTION_BOARD_NOT_FOUND: &str = "选项板不存在";
+/// option_board_already_answered (`contract-v0.4.14`, 409).
+pub const OPTION_BOARD_ALREADY_ANSWERED: &str = "这个选项板已经选过了";
+/// option_board_answer_invalid (`contract-v0.4.14`, 400).
+pub const OPTION_BOARD_ANSWER_INVALID: &str = "选项板的选择不对";
 /// The requested bro id is reserved (`contract-v0.4.11`, 400).
 pub const BRO_ID_RESERVED: &str = "该 bro id 为保留值";
 /// Memory scope names a bro that does not exist.
@@ -530,6 +562,34 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
     ("DELEGATION_LIMIT_REACHED", DELEGATION_LIMIT_REACHED),
     ("DELEGATION_DEPTH_EXCEEDED", DELEGATION_DEPTH_EXCEEDED),
     ("DELEGATION_PROMPT_TOO_LONG", DELEGATION_PROMPT_TOO_LONG),
+    ("FALLBACK_TEXT_REQUIRED", FALLBACK_TEXT_REQUIRED),
+    ("FALLBACK_TEXT_TOO_LONG", FALLBACK_TEXT_TOO_LONG),
+    ("GALLERY_ITEMS_COUNT", GALLERY_ITEMS_COUNT),
+    ("GALLERY_ALT_REQUIRED", GALLERY_ALT_REQUIRED),
+    ("GALLERY_ALT_TOO_LONG", GALLERY_ALT_TOO_LONG),
+    ("GALLERY_CAPTION_TOO_LONG", GALLERY_CAPTION_TOO_LONG),
+    ("GALLERY_TITLE_TOO_LONG", GALLERY_TITLE_TOO_LONG),
+    ("GALLERY_IMAGE_DUPLICATE", GALLERY_IMAGE_DUPLICATE),
+    (
+        "OPTION_BOARD_QUESTION_REQUIRED",
+        OPTION_BOARD_QUESTION_REQUIRED,
+    ),
+    (
+        "OPTION_BOARD_QUESTION_TOO_LONG",
+        OPTION_BOARD_QUESTION_TOO_LONG,
+    ),
+    ("OPTION_BOARD_OPTIONS_COUNT", OPTION_BOARD_OPTIONS_COUNT),
+    ("OPTION_BOARD_OPTION_INVALID", OPTION_BOARD_OPTION_INVALID),
+    (
+        "OPTION_BOARD_OPTION_DUPLICATE",
+        OPTION_BOARD_OPTION_DUPLICATE,
+    ),
+    ("OPTION_BOARD_NOT_FOUND", OPTION_BOARD_NOT_FOUND),
+    (
+        "OPTION_BOARD_ALREADY_ANSWERED",
+        OPTION_BOARD_ALREADY_ANSWERED,
+    ),
+    ("OPTION_BOARD_ANSWER_INVALID", OPTION_BOARD_ANSWER_INVALID),
     ("BRO_ID_RESERVED", BRO_ID_RESERVED),
     ("UNKNOWN_BRO", UNKNOWN_BRO),
     ("TASK_NOT_FOUND", TASK_NOT_FOUND),

@@ -167,6 +167,49 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         host_text::DELEGATION_PROMPT_TOO_LONG,
         "delegation_prompt_too_long",
     ),
+    (host_text::FALLBACK_TEXT_REQUIRED, "fallback_text_required"),
+    (host_text::FALLBACK_TEXT_TOO_LONG, "fallback_text_too_long"),
+    (host_text::GALLERY_ITEMS_COUNT, "gallery_items_count"),
+    (host_text::GALLERY_ALT_REQUIRED, "gallery_alt_required"),
+    (host_text::GALLERY_ALT_TOO_LONG, "gallery_alt_too_long"),
+    (
+        host_text::GALLERY_CAPTION_TOO_LONG,
+        "gallery_caption_too_long",
+    ),
+    (host_text::GALLERY_TITLE_TOO_LONG, "gallery_title_too_long"),
+    (
+        host_text::GALLERY_IMAGE_DUPLICATE,
+        "gallery_image_duplicate",
+    ),
+    (
+        host_text::OPTION_BOARD_QUESTION_REQUIRED,
+        "option_board_question_required",
+    ),
+    (
+        host_text::OPTION_BOARD_QUESTION_TOO_LONG,
+        "option_board_question_too_long",
+    ),
+    (
+        host_text::OPTION_BOARD_OPTIONS_COUNT,
+        "option_board_options_count",
+    ),
+    (
+        host_text::OPTION_BOARD_OPTION_INVALID,
+        "option_board_option_invalid",
+    ),
+    (
+        host_text::OPTION_BOARD_OPTION_DUPLICATE,
+        "option_board_option_duplicate",
+    ),
+    (host_text::OPTION_BOARD_NOT_FOUND, "option_board_not_found"),
+    (
+        host_text::OPTION_BOARD_ALREADY_ANSWERED,
+        "option_board_already_answered",
+    ),
+    (
+        host_text::OPTION_BOARD_ANSWER_INVALID,
+        "option_board_answer_invalid",
+    ),
     (host_text::BRO_ID_RESERVED, "bro_id_reserved"),
     (host_text::UNKNOWN_BRO, "unknown_bro"),
     (host_text::TASK_NOT_FOUND, "task_not_found"),
