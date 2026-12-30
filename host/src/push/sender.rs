@@ -80,7 +80,12 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             sent_at_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS push_rate_log_user_time
-            ON push_rate_log (user_id, sent_at_ms);",
+            ON push_rate_log (user_id, sent_at_ms);
+
+        CREATE TABLE IF NOT EXISTS push_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            vapid_fingerprint TEXT NOT NULL
+        );",
     )?;
     Ok(())
 }

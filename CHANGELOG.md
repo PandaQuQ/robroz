@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A member revoking another user's token through `DELETE /api/tokens/{id}` now gets 403 `not_token_owner` instead of 403 `not_admin`; the status code is unchanged ([#293](https://github.com/PandaQuQ/robroz/pull/293)).
 
+### Fixed
+
+- Host Web Push: when the VAPID key differs from the one recorded at the previous start, the host deletes all push subscriptions and pending push notifications so clients register again.
+
 ### Known issues
 
 - `Cargo.lock` carries both `hmac` 0.12 and 0.13, because `p256` 0.14 pulls in `hkdf` 0.13 and `hmac` 0.13. They will be unified when `sha2` moves to 0.11.
