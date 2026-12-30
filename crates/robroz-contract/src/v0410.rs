@@ -47,11 +47,12 @@ pub fn self_token_user_id(caller: SelfTokenCaller<'_>) -> &str {
     }
 }
 
-/// Resolves the user for `GET` / `POST /api/me/tokens` and for
-/// `DELETE /api/tokens/{id}` by the env admin token or open loopback, given
-/// whether the host has a `users` record for the resolved id.
+/// Resolves the user for `GET /api/me/tokens` and `POST /api/me/tokens` only,
+/// given whether the host has a `users` record for the resolved id.
 /// If there is no such record, the result is
 /// [`TokenRevokeDecision::NotTokenOwner`] (403 `not_token_owner`), never 500.
+/// `DELETE /api/tokens/{id}` does not use this function; it uses
+/// [`decide_caller_token_revoke`].
 pub fn resolve_self_token_user(
     caller: SelfTokenCaller<'_>,
     user_exists: impl FnOnce(&str) -> bool,
@@ -123,6 +124,9 @@ impl TokenRevokeDecision {
 /// Decides whether an authenticated caller may revoke a token.
 /// `token_owner` is the `userId` of the stored token, or `None` when no token
 /// has that id. Authentication is checked before this is called.
+/// An admin, including the env admin token and open loopback, never needs a
+/// `users` record: an existing token is revoked (204) and an unknown id is
+/// 404 `token_not_found`.
 pub fn decide_token_revoke(
     caller_id: &str,
     caller_is_admin: bool,
@@ -133,6 +137,27 @@ pub fn decide_token_revoke(
         None if caller_is_admin => TokenRevokeDecision::NotFound,
         Some(owner) if owner == caller_id => TokenRevokeDecision::Allow,
         _ => TokenRevokeDecision::NotTokenOwner,
+    }
+}
+
+/// Decides `DELETE /api/tokens/{id}` for any authenticated caller.
+/// The env admin token and open loopback always use the admin branch and
+/// never look up a user record. Only a per-user caller looks up its user:
+/// `lookup_is_admin` returns `Some(is_admin)`, or `None` when that user has no
+/// record, in which case the decision is 403 `not_token_owner`.
+pub fn decide_caller_token_revoke(
+    caller: SelfTokenCaller<'_>,
+    token_owner: Option<&str>,
+    lookup_is_admin: impl FnOnce(&str) -> Option<bool>,
+) -> TokenRevokeDecision {
+    match caller {
+        SelfTokenCaller::EnvAdmin | SelfTokenCaller::OpenLoopback => {
+            decide_token_revoke(crate::BOOTSTRAP_ADMIN_ID, true, token_owner)
+        }
+        SelfTokenCaller::PerUser(id) => match lookup_is_admin(id) {
+            Some(is_admin) => decide_token_revoke(id, is_admin, token_owner),
+            None => TokenRevokeDecision::NotTokenOwner,
+        },
     }
 }
 
@@ -329,6 +354,48 @@ mod tests {
         assert_eq!(
             resolve_self_token_user(SelfTokenCaller::PerUser("u-2"), |id| id == "u-1"),
             Err(TokenRevokeDecision::NotTokenOwner)
+        );
+    }
+
+    #[test]
+    fn env_admin_revoke_does_not_need_user_record() {
+        for caller in [SelfTokenCaller::EnvAdmin, SelfTokenCaller::OpenLoopback] {
+            let no_lookup = |_: &str| -> Option<bool> {
+                panic!("env admin and open loopback must not look up a user record to revoke")
+            };
+            for owner in [Some("local-admin"), Some("u-1")] {
+                let d = decide_caller_token_revoke(caller, owner, no_lookup);
+                assert_eq!((d.status(), d.error_code()), (204, None));
+            }
+            let d = decide_caller_token_revoke(caller, None, no_lookup);
+            assert_eq!((d.status(), d.error_code()), (404, Some("token_not_found")));
+            // The missing user record still blocks GET / POST /api/me/tokens.
+            assert_eq!(
+                resolve_self_token_user(caller, |_| false),
+                Err(TokenRevokeDecision::NotTokenOwner)
+            );
+        }
+
+        let member = SelfTokenCaller::PerUser("u-1");
+        assert_eq!(
+            decide_caller_token_revoke(member, Some("u-1"), |_| Some(false)),
+            TokenRevokeDecision::Allow
+        );
+        assert_eq!(
+            decide_caller_token_revoke(member, Some("u-2"), |_| Some(false)),
+            TokenRevokeDecision::NotTokenOwner
+        );
+        assert_eq!(
+            decide_caller_token_revoke(member, None, |_| Some(false)),
+            TokenRevokeDecision::NotTokenOwner
+        );
+        assert_eq!(
+            decide_caller_token_revoke(member, Some("u-2"), |_| Some(true)),
+            TokenRevokeDecision::Allow
+        );
+        assert_eq!(
+            decide_caller_token_revoke(member, Some("u-1"), |_| None),
+            TokenRevokeDecision::NotTokenOwner
         );
     }
 }

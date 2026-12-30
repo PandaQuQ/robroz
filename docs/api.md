@@ -1975,15 +1975,16 @@ Additive Wave 6 contract: users manage their own tokens. Types and decision help
 
 `DELETE /api/tokens/{id}`:
 1. Not authenticated: 401 `token_rejected`.
-2. The host has no record of the caller's user, including the env admin token or open loopback when `local-admin` is missing: 403 `not_token_owner`, whatever the token id.
-3. Admin caller: unknown token id → 404 `token_not_found`; otherwise revoke → 204.
-4. Non-admin caller: the token does not exist or belongs to another user → 403 `not_token_owner` with an identical body in both cases; the token belongs to the caller → revoke → 204.
+2. Admin caller, including the env admin token and open loopback: unknown token id → 404 `token_not_found`; otherwise revoke → 204. The env admin token and open loopback are always admins here and do not need a `users` record.
+3. Non-admin caller: the token does not exist or belongs to another user → 403 `not_token_owner` with an identical body in both cases; the token belongs to the caller → revoke → 204.
 
 ### Loopback and the env token (v0.4.10)
 
 The env token keeps working unchanged and acts as `local-admin`. Per-user tokens require an env token to be set (`ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE`). With no env token, loopback stays open and every request is the bootstrap admin: `GET /api/me` returns `local-admin`, and the `/api/me/tokens` endpoints act on `local-admin`'s tokens. A per-user token sent in that mode is not honoured. End-to-end tests as a second user must run with `ROBROZ_TOKEN` set.
 
-A request authenticated with the env admin token (`ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE`), and every request on open loopback when no env token is set, maps `GET /api/me/tokens`, `POST /api/me/tokens` and `DELETE /api/tokens/{id}` to the bootstrap admin `local-admin` (`BOOTSTRAP_ADMIN_ID`). See `resolve_self_token_user`. If the host has no `users` record for that user, each of these requests returns 403 `not_token_owner`, never 500, and changes nothing. The same 403 applies if any other authenticated caller's user record is missing.
+A request authenticated with the env admin token (`ROBROZ_TOKEN` or `ROBROZ_TOKEN_FILE`), and every request on open loopback when no env token is set, maps `GET /api/me/tokens`, `POST /api/me/tokens` and self-revoke to the bootstrap admin `local-admin` (`BOOTSTRAP_ADMIN_ID`). If the host has no `users` record for that user, only `GET /api/me/tokens` and `POST /api/me/tokens` return 403 `not_token_owner`, never 500, and change nothing. See `resolve_self_token_user`. Those two endpoints return the same 403 if any other authenticated caller's user record is missing.
+
+For `DELETE /api/tokens/{id}`, the env admin token and open loopback are admins. They revoke any existing token with 204, and an unknown id returns 404 `token_not_found`, as in v0.4.9, whether or not a `local-admin` user record exists. See `decide_caller_token_revoke`.
 
 ### New error codes (v0.4.10)
 
