@@ -263,7 +263,33 @@ fn first_batch_values(
             crate::delegations::group_delegation_events(conn, group_id, Cards::All)?,
         ),
     };
-    Ok(cards.map(|cards| (merge_stream_values(cards, delegations), head)))
+    let mut values = cards.map(|cards| merge_stream_values(cards, delegations));
+    if let Some(values) = values.as_mut() {
+        let which = stream_which(conn, group_id, resume)?;
+        decorate_stream(conn, group_id, which, values)?;
+    }
+    Ok(values.map(|values| (values, head)))
+}
+
+fn stream_which<'a>(
+    conn: &Connection,
+    group_id: &str,
+    resume: &'a Resume,
+) -> rusqlite::Result<Cards<'a>> {
+    let _ = (conn, group_id);
+    Ok(match resume {
+        Resume::Legacy(at) => Cards::Since(at),
+        _ => Cards::All,
+    })
+}
+
+fn decorate_stream(
+    conn: &Connection,
+    group_id: &str,
+    which: Cards<'_>,
+    values: &mut Vec<serde_json::Value>,
+) -> rusqlite::Result<()> {
+    crate::components::decorate_group_events(conn, group_id, which, true, values)
 }
 
 fn next_batch_values(
@@ -282,7 +308,11 @@ fn next_batch_values(
             crate::delegations::group_delegation_events(conn, group_id, Cards::Only(&ids))?,
         ),
     };
-    Ok(cards.map(|cards| (merge_stream_values(cards, delegations), head)))
+    let mut values = cards.map(|cards| merge_stream_values(cards, delegations));
+    if let Some(values) = values.as_mut() {
+        decorate_stream(conn, group_id, Cards::All, values)?;
+    }
+    Ok(values.map(|values| (values, head)))
 }
 
 /// First batch and the cursor after it, read under one lock so nothing

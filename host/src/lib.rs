@@ -21,6 +21,7 @@ pub mod auth;
 mod bro_runtime;
 mod bros;
 mod choices;
+mod components;
 mod context;
 mod cross_tasks;
 mod delegations;
@@ -552,6 +553,18 @@ fn router_from(state: AppState) -> Router {
             "/api/groups/{id}/bros/{bot_id}/compact",
             post(context::compact_context),
         )
+        .route(
+            "/api/groups/{id}/galleries",
+            post(components::create_gallery),
+        )
+        .route(
+            "/api/groups/{id}/option-boards",
+            post(components::create_option_board),
+        )
+        .route(
+            "/api/option-boards/{id}/answer",
+            post(components::answer_option_board),
+        )
         .route("/api/groups/{id}/events", get(list_events))
         .route("/api/groups/{id}/threads", get(threads::list_threads))
         .route(
@@ -919,6 +932,7 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     user_tokens::migrate(conn)?;
     // v0.4.13: bro-to-bro task delegation schema (before event_log).
     delegations::migrate_schema(conn)?;
+    components::migrate_schema(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
     // v0.4.13: delegation event-log triggers (after event_log creates group_changes).
@@ -1616,6 +1630,13 @@ async fn list_events(
             .map(|item| serde_json::to_value(&item.event).expect("contract events serialise"))
             .collect();
         values.extend(delegations.into_iter().map(|(_, _, v)| v));
+        components::decorate_group_events(
+            &conn,
+            &group_id,
+            which,
+            include_thread_replies,
+            &mut values,
+        )?;
         Ok(Some(values))
     })();
     drop(conn);

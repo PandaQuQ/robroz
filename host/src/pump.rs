@@ -995,6 +995,16 @@ fn collect_task(
                             conn, &task.id, text, &again_at,
                         )?;
                         crate::delegations::process_directives(conn, &task.id, text, &again_at)?;
+                        let stripped = crate::components::process_directives(
+                            conn, &task.id, text, &again_at,
+                        )?;
+                        if stripped != text {
+                            let _ = std::fs::write(&result_file, &stripped);
+                            conn.execute(
+                                "UPDATE deliveries SET summary = ?2 WHERE task_id = ?1 AND summary = ?3",
+                                rusqlite::params![task.id, stripped, text],
+                            )?;
+                        }
                     }
                 }
             }
