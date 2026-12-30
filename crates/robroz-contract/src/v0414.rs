@@ -18,23 +18,23 @@
 //! keeping that event out of thread responses; a card that must be readable
 //! inside a thread cannot do that.
 //!
-//! So a v0.4.14 card is NOT a new event type. It is an ordinary `message`
-//! event with `kind` `"text"`, whose `body` is a required, non-empty
-//! `fallbackText`, plus one additive optional field, `component`, that holds
-//! the structured card. Old clients decode it as `Event::Message`, ignore the
-//! unknown `component` field, and render `body` as plain text on every
-//! endpoint, thread pages included. `kind` stays `"text"` because
-//! [`crate::MessageKind`] has no catch-all either. New clients read
-//! `component` with [`component_of`] and render the card instead of `body`.
-//! See `docs/api.md`, "v0.4.14 additions".
+//! So a v0.4.14 card is NOT a new event type. It is an ordinary `delivery`
+//! event, which is how a bro's replies already appear. Its `summary` is a
+//! required, non-empty `fallbackText`, its top-level `botId` and `botName`
+//! attribute it to the bro, and one additive optional field, `component`,
+//! holds the structured card. Old clients decode it as `Event::Delivery`,
+//! ignore the unknown `component` field, and render `summary` as plain text
+//! attributed to `botName` on every endpoint, thread pages included. New
+//! clients read `component` with [`component_of`] and render
+//! the card instead of `summary`. See `docs/api.md`, "v0.4.14 additions".
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clean_answered_by;
 use crate::v045::ImageAttachment;
-use crate::{clean_answered_by, MessageKind};
 
-/// The additive field on a `message` event that carries a v0.4.14 card.
+/// The additive field on a `delivery` event that carries a v0.4.14 card.
 pub const COMPONENT_FIELD: &str = "component";
 
 /// The `component.kind` of a gallery card.
@@ -42,7 +42,7 @@ pub const COMPONENT_KIND_GALLERY: &str = "gallery";
 /// The `component.kind` of an option board card.
 pub const COMPONENT_KIND_OPTION_BOARD: &str = "option_board";
 
-/// Longest `fallbackText`, in Unicode scalar values. It is also the `body`.
+/// Longest `fallbackText`, in Unicode scalar values. It is also the delivery `summary`.
 pub const COMPONENT_FALLBACK_TEXT_MAX: usize = 4000;
 
 /// Fewest images on a gallery card.
@@ -66,15 +66,19 @@ pub const OPTION_BOARD_OPTIONS_MIN: usize = 2;
 pub const OPTION_BOARD_OPTIONS_MAX: usize = 10;
 /// Longest option `id`, in Unicode scalar values.
 pub const OPTION_BOARD_OPTION_ID_MAX: usize = 64;
+/// Shortest option `label`, in Unicode scalar values.
+pub const OPTION_BOARD_OPTION_LABEL_MIN: usize = 1;
 /// Longest option `label`, in Unicode scalar values.
 pub const OPTION_BOARD_OPTION_LABEL_MAX: usize = 80;
 /// Longest option `description`, in Unicode scalar values.
 pub const OPTION_BOARD_OPTION_DESCRIPTION_MAX: usize = 200;
 
-/// Prefix of a gallery directive line in a bro's own final output (proposed).
+/// Value of `followUpSkipped`: the bro that posted the board is paused.
+pub const FOLLOW_UP_SKIPPED_BRO_PAUSED: &str = "bro_paused";
+
+/// Prefix of a gallery directive line in a bro's own final output.
 pub const GALLERY_LINE_PREFIX: &str = "robroz-gallery:";
-/// Prefix of an option board directive line in a bro's own final output
-/// (proposed).
+/// Prefix of an option board directive line in a bro's own final output.
 pub const OPTION_BOARD_LINE_PREFIX: &str = "robroz-option-board:";
 
 /// One image on a gallery card: an [`ImageAttachment`] uploaded to the same
@@ -102,10 +106,10 @@ pub struct OptionBoardOption {
     pub description: Option<String>,
 }
 
-/// The structured card in the `component` field of a `message` event.
+/// The structured card in the `component` field of a `delivery` event.
 ///
 /// Internally tagged on `kind`. A kind this client does not know decodes as
-/// [`Component::Unknown`]; the client then renders `body` as plain text.
+/// [`Component::Unknown`]; the client then renders `summary` as plain text.
 /// The host never emits `Unknown`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -116,7 +120,7 @@ pub struct OptionBoardOption {
 pub enum Component {
     #[serde(rename = "gallery")]
     Gallery {
-        /// Required, non-empty, equal to the event's `body`.
+        /// Required, non-empty, equal to the event's `summary`.
         fallback_text: String,
         bot_id: String,
         bot_name: String,
@@ -129,7 +133,7 @@ pub enum Component {
     },
     #[serde(rename = "option_board")]
     OptionBoard {
-        /// Required, non-empty, equal to the event's `body`. After an answer
+        /// Required, non-empty, equal to the event's `summary`. After an answer
         /// the host rewrites both to include the chosen labels.
         fallback_text: String,
         bot_id: String,
@@ -155,7 +159,7 @@ pub enum Component {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answered_by_user_id: Option<String>,
     },
-    /// A component kind this client does not recognise. Render `body`.
+    /// A component kind this client does not recognise. Render `summary`.
     #[serde(other)]
     Unknown,
 }
@@ -185,12 +189,12 @@ impl Component {
 pub enum ComponentRead {
     /// No `component` field: an ordinary event.
     Absent,
-    /// A gallery or option board that passed [`component_matches_body`].
+    /// A gallery or option board that passed [`component_matches_summary`].
     Card(Box<Component>),
     /// A `component` this client cannot use: an unknown `kind`, malformed
-    /// JSON, a non-text message, an empty `fallbackText`, or a
-    /// `fallbackText` that differs from `body`. Render the event as the
-    /// old client does (plain `body` for a text message).
+    /// JSON, an event that is not a delivery, an empty `fallbackText`, or a
+    /// `fallbackText` that differs from `summary`. Render the event as the
+    /// old client does (plain `summary` for a delivery).
     Unusable,
 }
 
@@ -201,68 +205,114 @@ pub fn component_of(raw_event: &Value) -> ComponentRead {
     let Some(component) = raw_event.get(COMPONENT_FIELD) else {
         return ComponentRead::Absent;
     };
-    if raw_event.get("type").and_then(Value::as_str) != Some("message")
-        || raw_event.get("kind").and_then(Value::as_str) != Some("text")
-    {
+    if raw_event.get("type").and_then(Value::as_str) != Some("delivery") {
         return ComponentRead::Unusable;
     }
     let Ok(card) = serde_json::from_value::<Component>(component.clone()) else {
         return ComponentRead::Unusable;
     };
-    let body = raw_event.get("body").and_then(Value::as_str).unwrap_or("");
-    if card == Component::Unknown || !component_matches_body(&card, body) {
+    let summary = raw_event
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if card == Component::Unknown || !component_matches_summary(&card, summary) {
         return ComponentRead::Unusable;
     }
     ComponentRead::Card(Box::new(card))
 }
 
 /// The host invariant: `fallbackText` is non-empty after trimming and equal
-/// to the message `body`.
-pub fn component_matches_body(card: &Component, body: &str) -> bool {
+/// to the delivery `summary`.
+pub fn component_matches_summary(card: &Component, summary: &str) -> bool {
     match card.fallback_text() {
-        Some(text) => !text.trim().is_empty() && text == body,
+        Some(text) => !text.trim().is_empty() && text == summary,
         None => false,
     }
 }
 
-/// A v0.4.14 card event as the host serializes it: the `message` event plus
-/// `component`. Serializing an [`crate::Event::Message`] cannot add
-/// `component` without changing that variant, so the host builds this
-/// instead. Old clients decode the same JSON as [`crate::Event::Message`].
+/// A v0.4.14 card event as the host serializes it: the `delivery` event plus
+/// additive fields. Serializing an [`crate::Event::Delivery`] cannot add
+/// those fields without changing that variant, so the host builds this
+/// instead. Old clients decode the same JSON as [`crate::Event::Delivery`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ComponentMessage {
-    /// Always `"message"`.
+pub struct ComponentDelivery {
+    /// Always `"delivery"`.
     #[serde(rename = "type")]
     pub event_type: String,
     pub id: String,
-    /// Always [`MessageKind::Text`].
-    pub kind: MessageKind,
     /// Equal to `component.fallbackText`.
-    pub body: String,
+    pub summary: String,
+    /// Always empty on these cards: the text is in `summary`, and the card
+    /// has no separate result file.
+    pub path: String,
+    /// Always false.
+    pub briefing: bool,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// The bro that posted the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    /// That bro's display name, shown by old clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_root_id: Option<String>,
-    pub component: Component,
+    /// Present on every v0.4.14 component card the host sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<Component>,
+    /// Why the host did not start the follow-up after an answer.
+    /// [`FOLLOW_UP_SKIPPED_BRO_PAUSED`] is `"bro_paused"`. A string, so
+    /// clients accept future reasons. Omitted when no follow-up was skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up_skipped: Option<String>,
 }
 
-impl ComponentMessage {
-    /// Builds the event for a card. `body` is the card's `fallbackText`.
+impl ComponentDelivery {
+    /// Builds the event for a card. `summary` is the card's `fallbackText`;
+    /// `taskId`, `botId` and `botName` are copied from the card.
     pub fn new(
         id: impl Into<String>,
         created_at: impl Into<String>,
         thread_root_id: Option<String>,
         component: Component,
     ) -> Self {
-        let body = component.fallback_text().unwrap_or_default().to_string();
+        let (summary, task_id, bot_id, bot_name) = match &component {
+            Component::Gallery {
+                fallback_text,
+                task_id,
+                bot_id,
+                bot_name,
+                ..
+            }
+            | Component::OptionBoard {
+                fallback_text,
+                task_id,
+                bot_id,
+                bot_name,
+                ..
+            } => (
+                fallback_text.clone(),
+                task_id.clone(),
+                Some(bot_id.clone()),
+                Some(bot_name.clone()),
+            ),
+            Component::Unknown => (String::new(), None, None, None),
+        };
         Self {
-            event_type: "message".to_string(),
+            event_type: "delivery".to_string(),
             id: id.into(),
-            kind: MessageKind::Text,
-            body,
+            summary,
+            path: String::new(),
+            briefing: false,
             created_at: created_at.into(),
+            task_id,
+            bot_id,
+            bot_name,
             thread_root_id,
-            component,
+            component: Some(component),
+            follow_up_skipped: None,
         }
     }
 }
@@ -285,7 +335,7 @@ pub struct CreateGalleryItem {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateGallery {
     pub bot_id: String,
-    /// Required and non-empty. Becomes the message `body`.
+    /// Required and non-empty. Becomes the delivery `summary`.
     pub fallback_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -301,7 +351,7 @@ pub struct CreateGallery {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateOptionBoard {
     pub bot_id: String,
-    /// Required and non-empty. Becomes the message `body`.
+    /// Required and non-empty. Becomes the delivery `summary`.
     pub fallback_text: String,
     pub question: String,
     pub options: Vec<OptionBoardOption>,
@@ -320,6 +370,40 @@ pub struct AnswerOptionBoard {
     pub answer: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_by: Option<String>,
+    /// Whether the answer starts a follow-up turn of the bro that posted the
+    /// board. Omitted means true; `false` records the answer only.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_follow_up"
+    )]
+    pub follow_up: Option<bool>,
+}
+
+/// `followUp` may be omitted, but when present it must be a boolean.
+fn deserialize_follow_up<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool::deserialize(deserializer).map(Some)
+}
+
+impl AnswerOptionBoard {
+    /// True unless the request sent `followUp: false`.
+    pub fn wants_follow_up(&self) -> bool {
+        self.follow_up.unwrap_or(true)
+    }
+
+    /// The `followUpSkipped` value of the answered event. A request with
+    /// `followUp: false` never asked for a follow-up, so nothing is marked
+    /// skipped. Otherwise a paused bro skips it.
+    pub fn follow_up_skipped(&self, bro_paused: bool) -> Option<&'static str> {
+        if self.wants_follow_up() && bro_paused {
+            Some(FOLLOW_UP_SKIPPED_BRO_PAUSED)
+        } else {
+            None
+        }
+    }
 }
 
 /// A rejected card request or answer. The endpoint returns [`Self::status`]
@@ -350,6 +434,8 @@ pub enum ComponentError {
     OptionBoardOptionsCount,
     /// 400 `option_board_option_invalid`
     OptionBoardOptionInvalid,
+    /// 400 `option_board_label_invalid`
+    OptionBoardLabelInvalid,
     /// 400 `option_board_option_duplicate`
     OptionBoardOptionDuplicate,
     /// 400 `option_board_answer_invalid`
@@ -380,6 +466,7 @@ impl ComponentError {
             Self::OptionBoardQuestionTooLong => "option_board_question_too_long",
             Self::OptionBoardOptionsCount => "option_board_options_count",
             Self::OptionBoardOptionInvalid => "option_board_option_invalid",
+            Self::OptionBoardLabelInvalid => "option_board_label_invalid",
             Self::OptionBoardOptionDuplicate => "option_board_option_duplicate",
             Self::OptionBoardAnswerInvalid => "option_board_answer_invalid",
             Self::UnknownOption => "choice_no_such_option",
@@ -448,8 +535,8 @@ pub fn validate_gallery(body: &CreateGallery) -> Result<(), ComponentError> {
 
 /// Checks an option board body, in this order: `fallbackText`, `question`
 /// (non-empty after trim, length), option count, then each option in order
-/// (`id` and `label` non-empty after trim, lengths, `description`
-/// length, duplicate `id`).
+/// (`id` non-empty after trim and length, `label` non-empty after trim and
+/// 1 to 80 characters, `description` length, duplicate `id`).
 pub fn validate_option_board(body: &CreateOptionBoard) -> Result<(), ComponentError> {
     validate_fallback_text(&body.fallback_text)?;
     if body.question.trim().is_empty() {
@@ -466,14 +553,19 @@ pub fn validate_option_board(body: &CreateOptionBoard) -> Result<(), ComponentEr
     let mut seen: Vec<&str> = Vec::new();
     for option in &body.options {
         let id = option.id.trim();
-        if id.is_empty()
-            || option.label.trim().is_empty()
-            || chars(id) > OPTION_BOARD_OPTION_ID_MAX
-            || chars(&option.label) > OPTION_BOARD_OPTION_LABEL_MAX
-            || option
-                .description
-                .as_deref()
-                .is_some_and(|d| chars(d) > OPTION_BOARD_OPTION_DESCRIPTION_MAX)
+        if id.is_empty() || chars(id) > OPTION_BOARD_OPTION_ID_MAX {
+            return Err(ComponentError::OptionBoardOptionInvalid);
+        }
+        let label_len = chars(&option.label);
+        if option.label.trim().is_empty()
+            || !(OPTION_BOARD_OPTION_LABEL_MIN..=OPTION_BOARD_OPTION_LABEL_MAX).contains(&label_len)
+        {
+            return Err(ComponentError::OptionBoardLabelInvalid);
+        }
+        if option
+            .description
+            .as_deref()
+            .is_some_and(|d| chars(d) > OPTION_BOARD_OPTION_DESCRIPTION_MAX)
         {
             return Err(ComponentError::OptionBoardOptionInvalid);
         }
@@ -516,7 +608,7 @@ pub fn validate_option_board_answer(
     Ok((picks, by))
 }
 
-/// The `fallbackText` and `body` of an answered option board: the original
+/// The `fallbackText` and delivery `summary` of an answered option board: the original
 /// `fallbackText`, a newline, then `已选：` and the chosen labels joined by
 /// `、`, in answer order. Old clients see the answer as plain text.
 pub fn option_board_answered_fallback(original: &str, chosen_labels: &[&str]) -> String {
@@ -554,7 +646,7 @@ fn quoted_component_line(trimmed: &str) -> bool {
 /// [`validate_option_board`]; `Err` is the log reason of an ignored line.
 /// An ignored line stays ordinary text in the reply.
 ///
-/// Proposed; see `docs/api.md`, "v0.4.14 additions".
+/// See `docs/api.md`, "v0.4.14 additions".
 pub fn parse_component_directives_with_sources<'a>(
     final_output: &str,
     external: impl IntoIterator<Item = &'a str>,
@@ -689,7 +781,7 @@ mod tests {
     }
 
     fn card_json(id: &str, card: Component) -> Value {
-        serde_json::to_value(ComponentMessage::new(id, T, None, card)).unwrap()
+        serde_json::to_value(ComponentDelivery::new(id, T, None, card)).unwrap()
     }
 
     fn message_json(id: &str) -> Value {
@@ -711,25 +803,36 @@ mod tests {
 
     fn body_of(event: &Event) -> &str {
         match event {
-            Event::Message { body, kind, .. } => {
-                assert_eq!(*kind, MessageKind::Text);
-                body
+            Event::Delivery {
+                summary,
+                bot_id,
+                bot_name,
+                ..
+            } => {
+                assert_eq!(bot_id.as_deref(), Some("bot-a"));
+                assert_eq!(bot_name.as_deref(), Some("A"));
+                summary
             }
-            other => panic!("expected a message, got {other:?}"),
+            other => panic!("expected a delivery, got {other:?}"),
         }
     }
 
     #[test]
     fn gallery_component_round_trips() {
         let v = card_json("m-g", gallery());
-        assert_eq!(v["type"], "message");
-        assert_eq!(v["kind"], "text");
-        assert_eq!(v["body"], v["component"]["fallbackText"]);
+        assert_eq!(v["type"], "delivery");
+        assert_eq!(v["path"], "");
+        assert_eq!(v["briefing"], false);
+        assert_eq!(v["taskId"], "t1");
+        assert_eq!(v["botId"], "bot-a");
+        assert_eq!(v["botName"], "A");
+        assert!(v.get("followUpSkipped").is_none());
+        assert_eq!(v["summary"], v["component"]["fallbackText"]);
         assert_eq!(v["component"]["kind"], "gallery");
         assert_eq!(v["component"]["items"][0]["image"]["id"], "img1");
         assert!(v["component"]["items"][1].get("caption").is_none());
-        let back: ComponentMessage = serde_json::from_value(v.clone()).unwrap();
-        assert_eq!(back.component, gallery());
+        let back: ComponentDelivery = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(back.component, Some(gallery()));
         assert_eq!(serde_json::to_value(&back).unwrap(), v);
     }
 
@@ -738,21 +841,21 @@ mod tests {
         for answered in [false, true] {
             let v = card_json("m-o", option_board(answered));
             assert_eq!(v["component"]["kind"], "option_board");
-            assert_eq!(v["body"], v["component"]["fallbackText"]);
+            assert_eq!(v["summary"], v["component"]["fallbackText"]);
             assert!(
                 v["component"].get("answer").is_some(),
                 "answer is always present"
             );
             if answered {
                 assert_eq!(v["component"]["answer"], json!(["b"]));
-                assert!(v["body"].as_str().unwrap().ends_with("\n已选：方案乙"));
+                assert!(v["summary"].as_str().unwrap().ends_with("\n已选：方案乙"));
             } else {
                 assert_eq!(v["component"]["answer"], Value::Null);
                 assert_eq!(v["component"]["answeredAt"], Value::Null);
                 assert!(v["component"].get("answeredByUserId").is_none());
             }
-            let back: ComponentMessage = serde_json::from_value(v.clone()).unwrap();
-            assert_eq!(back.component, option_board(answered));
+            let back: ComponentDelivery = serde_json::from_value(v.clone()).unwrap();
+            assert_eq!(back.component, Some(option_board(answered)));
             assert_eq!(serde_json::to_value(&back).unwrap(), v);
         }
     }
@@ -778,6 +881,10 @@ mod tests {
             .collect();
         assert_eq!(streamed.len(), 2);
         assert_eq!(body_of(&streamed[0]), "草图\n- 首页\n- 详情页");
+        assert_eq!(
+            body_of(&streamed[1]),
+            "选哪个方案？\n1. 方案甲\n2. 方案乙\n已选：方案乙"
+        );
     }
 
     #[test]
@@ -823,7 +930,7 @@ mod tests {
             ComponentRead::Card(Box::new(option_board(true)))
         );
 
-        // A future component kind: unknown, render body.
+        // A future component kind: unknown, render summary.
         let mut future = card_json("m-f", gallery());
         future["component"]["kind"] = json!("timeline");
         assert_eq!(component_of(&future), ComponentRead::Unusable);
@@ -835,18 +942,18 @@ mod tests {
         bad["component"] = json!("nope");
         assert_eq!(component_of(&bad), ComponentRead::Unusable);
 
-        // fallbackText differs from body, or is empty.
+        // fallbackText differs from summary, or is empty.
         let mut differs = card_json("m-d", gallery());
-        differs["body"] = json!("other");
+        differs["summary"] = json!("other");
         assert_eq!(component_of(&differs), ComponentRead::Unusable);
         let mut empty = card_json("m-e", gallery());
-        empty["body"] = json!("  ");
+        empty["summary"] = json!("  ");
         empty["component"]["fallbackText"] = json!("  ");
         assert_eq!(component_of(&empty), ComponentRead::Unusable);
 
-        // component on a non-text message.
+        // component on an event that is not a delivery.
         let mut img = card_json("m-i", gallery());
-        img["kind"] = json!("image");
+        img["type"] = json!("message");
         assert_eq!(component_of(&img), ComponentRead::Unusable);
     }
 
@@ -956,9 +1063,9 @@ mod tests {
 
         let mut b = board_body();
         b.options[1].label = "".into();
-        assert_eq!(code(&b), "option_board_option_invalid");
+        assert_eq!(code(&b), "option_board_label_invalid");
         b.options[1].label = "l".repeat(OPTION_BOARD_OPTION_LABEL_MAX + 1);
-        assert_eq!(code(&b), "option_board_option_invalid");
+        assert_eq!(code(&b), "option_board_label_invalid");
         b.options[1].label = "乙".into();
         b.options[1].description = Some("d".repeat(OPTION_BOARD_OPTION_DESCRIPTION_MAX + 1));
         assert_eq!(code(&b), "option_board_option_invalid");
@@ -974,6 +1081,7 @@ mod tests {
         let ans = |ids: &[&str]| AnswerOptionBoard {
             answer: ids.iter().map(|s| s.to_string()).collect(),
             answered_by: None,
+            follow_up: None,
         };
         assert_eq!(
             validate_option_board_answer(&options, false, &ans(&["b"])),
@@ -1053,5 +1161,263 @@ mod tests {
             ignored_component_log("t1", COMPONENT_LINE_QUOTED),
             "component directive ignored: taskId=t1 reason=component_line_quoted"
         );
+    }
+
+    /// Independent check of the v0.4.13 wire format: a raw delivery event
+    /// carries a card without relying on any new envelope type.
+    #[test]
+    fn old_client_decodes_delivery_cards_with_bot_name_on_list_stream_and_thread() {
+        let cards: Vec<Value> = [gallery(), option_board(false), option_board(true)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, card)| {
+                json!({
+                    "type": "delivery",
+                    "id": format!("card-{i}"),
+                    "summary": card.fallback_text().unwrap(),
+                    "path": "",
+                    "briefing": false,
+                    "createdAt": T,
+                    "taskId": "t1",
+                    "botId": "bot-a",
+                    "botName": "A",
+                    "component": card
+                })
+            })
+            .collect();
+        let check = |event: &Event, card: &Value| match event {
+            Event::Delivery {
+                id,
+                summary,
+                bot_id,
+                bot_name,
+                briefing,
+                failure,
+                ..
+            } => {
+                assert_eq!(Some(id.as_str()), card["id"].as_str());
+                assert_eq!(
+                    Some(summary.as_str()),
+                    card["component"]["fallbackText"].as_str()
+                );
+                assert!(!summary.trim().is_empty());
+                assert_eq!(bot_id.as_deref(), Some("bot-a"));
+                assert_eq!(bot_name.as_deref(), Some("A"));
+                assert!(!briefing);
+                assert!(failure.is_none());
+            }
+            other => panic!("expected a delivery, got {other:?}"),
+        };
+
+        let mut events = vec![message_json("m1")];
+        events.extend(cards.iter().cloned());
+        let list = old_client_list(&json!({"events": events}).to_string());
+        assert_eq!(list.len(), 4);
+        for (event, card) in list[1..].iter().zip(&cards) {
+            check(event, card);
+        }
+
+        for card in &cards {
+            let data = format!("event: delivery\ndata: {card}\n\n");
+            let payload = data
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            let event: Event = serde_json::from_str(payload).expect("SSE frame decodes");
+            check(&event, card);
+        }
+
+        let page: ThreadEvents = serde_json::from_value(json!({
+            "groupId": "g1",
+            "rootMessage": {"id":"m1","kind":"text","body":"hi","createdAt":T},
+            "events": events,
+            "replyCount": 4
+        }))
+        .expect("whole thread page decodes");
+        assert_eq!(page.events.len(), 4);
+        for (event, card) in page.events[1..].iter().zip(&cards) {
+            check(event, card);
+        }
+    }
+
+    #[test]
+    fn option_board_label_must_be_one_to_eighty_characters() {
+        for bad in [
+            String::new(),
+            "   ".to_string(),
+            "\n\t".to_string(),
+            "字".repeat(81),
+            "a".repeat(81),
+        ] {
+            let mut b = board_body();
+            b.options[0].label = bad;
+            let err = validate_option_board(&b).unwrap_err();
+            assert_eq!(err.status(), 400);
+            assert_eq!(err.code(), "option_board_label_invalid");
+        }
+        for good in [
+            "甲".to_string(),
+            "a".to_string(),
+            "字".repeat(80),
+            "a".repeat(80),
+        ] {
+            let mut b = board_body();
+            b.options[0].label = good;
+            assert_eq!(validate_option_board(&b), Ok(()));
+        }
+    }
+
+    #[test]
+    fn option_board_answer_follow_up_request_serde() {
+        let default: AnswerOptionBoard = serde_json::from_value(json!({"answer":["a"]})).unwrap();
+        assert_eq!(default.follow_up, None);
+        assert!(default.wants_follow_up());
+        assert_eq!(
+            serde_json::to_value(&default).unwrap(),
+            json!({"answer":["a"]})
+        );
+
+        for value in [true, false] {
+            let wire = json!({"answer":["a"], "followUp": value});
+            let req: AnswerOptionBoard = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(req.follow_up, Some(value));
+            assert_eq!(req.wants_follow_up(), value);
+            assert_eq!(serde_json::to_value(&req).unwrap(), wire);
+        }
+
+        for bad in [Value::Null, json!("false"), json!(0)] {
+            assert!(serde_json::from_value::<AnswerOptionBoard>(
+                json!({"answer":["a"], "followUp": bad})
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn option_board_follow_up_skipped_event_serde() {
+        let request = |v: Value| -> AnswerOptionBoard { serde_json::from_value(v).unwrap() };
+        let default = request(json!({"answer":["b"]}));
+        let disabled = request(json!({"answer":["b"], "followUp": false}));
+        assert_eq!(default.follow_up_skipped(false), None);
+        assert_eq!(default.follow_up_skipped(true), Some("bro_paused"));
+        assert_eq!(disabled.follow_up_skipped(false), None);
+        assert_eq!(disabled.follow_up_skipped(true), None);
+
+        let mut event = ComponentDelivery::new("m-o", T, Some("m1".into()), option_board(true));
+        let normal = serde_json::to_value(&event).unwrap();
+        assert!(normal.get("followUpSkipped").is_none());
+        assert_eq!(
+            serde_json::from_value::<ComponentDelivery>(normal.clone()).unwrap(),
+            event
+        );
+
+        event.follow_up_skipped = default.follow_up_skipped(true).map(str::to_string);
+        let skipped = serde_json::to_value(&event).unwrap();
+        assert_eq!(skipped["followUpSkipped"], "bro_paused");
+        assert_eq!(skipped["component"]["answer"], json!(["b"]));
+        assert_eq!(
+            serde_json::from_value::<ComponentDelivery>(skipped.clone()).unwrap(),
+            event
+        );
+        let old: Event = serde_json::from_value(skipped.clone()).unwrap();
+        assert_eq!(old, serde_json::from_value::<Event>(normal).unwrap());
+        assert!(body_of(&old).ends_with("\n已选：方案乙"));
+
+        let mut without = event.clone();
+        without.component = None;
+        let v = serde_json::to_value(&without).unwrap();
+        assert!(v.get("component").is_none());
+        assert_eq!(
+            serde_json::from_value::<ComponentDelivery>(v).unwrap(),
+            without
+        );
+    }
+
+    /// The contract has no upsert helper. This models the documented rule:
+    /// a changed card reappears with the same id, and the client replaces it
+    /// in place by id (docs/api.md, GET /api/groups/{id}/events and SSE).
+    fn old_client_upsert(shown: &mut Vec<Event>, incoming: Vec<Event>) {
+        fn id(e: &Event) -> &str {
+            match e {
+                Event::Message { id, .. } | Event::Delivery { id, .. } => id,
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+        for event in incoming {
+            match shown.iter().position(|old| id(old) == id(&event)) {
+                Some(i) => shown[i] = event,
+                None => shown.push(event),
+            }
+        }
+    }
+
+    #[test]
+    fn old_client_replaces_answered_card_in_place_on_list_and_stream() {
+        let before = card_json("m-o", option_board(false));
+        let after = card_json("m-o", option_board(true));
+        assert_eq!(before["id"], after["id"]);
+        assert_eq!(before["createdAt"], after["createdAt"]);
+        assert_eq!(before["type"], after["type"]);
+        assert_ne!(before["summary"], after["summary"]);
+
+        let initial = json!({"events": [message_json("m1"), before, message_json("m2")]});
+        let full = json!({"events": [message_json("m1"), after, message_json("m2")]});
+        let incremental = json!({"events": [after]});
+
+        let assert_updated = |shown: &[Event]| {
+            assert_eq!(shown.len(), 3, "the update adds no duplicate card");
+            let v: Vec<Value> = shown
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .collect();
+            let ids: Vec<&str> = v.iter().map(|e| e["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, ["m1", "m-o", "m2"]);
+            assert_eq!(
+                body_of(&shown[1]),
+                "选哪个方案？\n1. 方案甲\n2. 方案乙\n已选：方案乙"
+            );
+            assert_eq!(v[0], message_json("m1"));
+            assert_eq!(v[2], message_json("m2"));
+        };
+
+        // List: incremental ?since= response, then a repeated full list.
+        let mut list = old_client_list(&initial.to_string());
+        old_client_upsert(&mut list, old_client_list(&incremental.to_string()));
+        assert_updated(&list);
+        old_client_upsert(&mut list, old_client_list(&full.to_string()));
+        assert_updated(&list);
+
+        // SSE: the update frame, repeated as after a reconnect.
+        let mut stream = old_client_list(&initial.to_string());
+        for _ in 0..2 {
+            let frame: Event = serde_json::from_str(&after.to_string()).unwrap();
+            old_client_upsert(&mut stream, vec![frame]);
+        }
+        assert_updated(&stream);
+    }
+
+    #[test]
+    fn component_directives_copied_from_any_external_source_are_ignored() {
+        let g = r#"robroz-gallery:{"botId":"bot-a","fallbackText":"草图","items":[{"imageId":"img1","alt":"首页"}]}"#;
+        let o = r#"robroz-option-board:{"botId":"bot-a","fallbackText":"选","question":"选？","options":[{"id":"a","label":"甲"},{"id":"b","label":"乙"}]}"#;
+        for source in ["tool output", "web page", "fetched file", "MCP result"] {
+            let external = format!("{source}\n{g}\n{o}");
+            let reply = format!("  {g}  \n{o}");
+            let got = parse_component_directives_with_sources(&reply, [external.as_str()]);
+            assert_eq!(
+                got,
+                vec![
+                    Err(COMPONENT_LINE_FROM_TOOL_OUTPUT),
+                    Err(COMPONENT_LINE_FROM_TOOL_OUTPUT)
+                ],
+                "{source}"
+            );
+            let log = ignored_component_log("t1", got[0].clone().unwrap_err());
+            assert_eq!(
+                log,
+                "component directive ignored: taskId=t1 reason=component_line_from_tool_output"
+            );
+            assert!(!log.contains("草图") && !log.contains("robroz-"));
+        }
     }
 }

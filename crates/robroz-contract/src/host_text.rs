@@ -221,6 +221,8 @@ pub const OPTION_BOARD_QUESTION_TOO_LONG: &str = "选项板的问题不能超过
 pub const OPTION_BOARD_OPTIONS_COUNT: &str = "选项板需要 2 到 10 个选项";
 /// option_board_option_invalid (`contract-v0.4.14`, 400).
 pub const OPTION_BOARD_OPTION_INVALID: &str = "选项板的选项不对";
+/// option_board_label_invalid (`contract-v0.4.14`, 400).
+pub const OPTION_BOARD_LABEL_INVALID: &str = "选项板的选项名称需要 1 到 80 个字符";
 /// option_board_option_duplicate (`contract-v0.4.14`, 400).
 pub const OPTION_BOARD_OPTION_DUPLICATE: &str = "选项板的选项重复了";
 /// option_board_not_found (`contract-v0.4.14`, 404).
@@ -584,6 +586,7 @@ pub const HOST_UI_STRINGS: &[(&str, &str)] = &[
         "OPTION_BOARD_OPTION_DUPLICATE",
         OPTION_BOARD_OPTION_DUPLICATE,
     ),
+    ("OPTION_BOARD_LABEL_INVALID", OPTION_BOARD_LABEL_INVALID),
     ("OPTION_BOARD_NOT_FOUND", OPTION_BOARD_NOT_FOUND),
     (
         "OPTION_BOARD_ALREADY_ANSWERED",

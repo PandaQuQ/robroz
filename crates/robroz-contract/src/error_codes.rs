@@ -198,6 +198,10 @@ pub const ERROR_CODES: &[(&str, &str)] = &[
         "option_board_option_invalid",
     ),
     (
+        host_text::OPTION_BOARD_LABEL_INVALID,
+        "option_board_label_invalid",
+    ),
+    (
         host_text::OPTION_BOARD_OPTION_DUPLICATE,
         "option_board_option_duplicate",
     ),

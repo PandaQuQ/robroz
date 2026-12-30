@@ -2256,17 +2256,25 @@ A client pinned to `contract-v0.4.13` or older decodes `Event`, which is tagged 
 - `GET /api/groups/{id}/events` is decoded per item and the group SSE stream per frame, so the unknown item is dropped and the old client shows nothing;
 - `GET /api/groups/{id}/threads/{rootMessageId}` is decoded as a whole `ThreadEvents` (`events: Vec<Event>`), so one unknown item fails the whole thread page. v0.4.13 kept `delegation` out of thread responses for this reason; a card that must be readable in a thread cannot do that.
 
-So a v0.4.14 card is **not a new event type**. It is an ordinary `message` event with `kind` `"text"`:
+So a v0.4.14 card is **not a new event type**. It is an ordinary `delivery` event, the event type a bro's replies already use:
 
-- `body` is the card's `fallbackText`: required, non-empty after trimming, at most `COMPONENT_FALLBACK_TEXT_MAX` (4000) characters. The host writes the same string to `body` and to `component.fallbackText`.
-- `component` is one additive field holding the structured card, tagged on `kind`: `"gallery"` or `"option_board"`.
-- `authorUserId` and `authorName` are omitted, as for any message without a known person.
-- The card's `id` is the message id. It is pushed again with the same `id` when it changes (an answered option board).
-- With `threadRootId`, the card is a reply in that thread and appears in the thread response.
+```json
+{"type":"delivery","id":"card-1","summary":"…","path":"","briefing":false,"createdAt":"2026-12-30T00:00:00.000Z",
+ "taskId":"t1","botId":"bot-a","botName":"A","threadRootId":"m1",
+ "component":{"kind":"gallery","fallbackText":"…","botId":"bot-a","botName":"A","taskId":"t1","items":[]}}
+```
 
-An old client decodes the event as `Event::Message`, ignores the unknown `component` field, and renders `body` as plain text on the group `/events` list, on SSE and in thread pages. A v0.4.14 client reads each raw event with `component_of` before rendering: `Card` renders the card instead of `body`; `Absent` is an ordinary event; `Unusable` (unknown `component.kind`, malformed `component`, `fallbackText` empty or different from `body`, or `component` on a non-text message) is rendered as the old client renders it. Contract tests decode both card kinds with the unchanged `Event` and `ThreadEvents` types and check the plain-text `body` on all three paths.
+- `summary` is the card's `fallbackText`: required, non-empty after trimming, at most `COMPONENT_FALLBACK_TEXT_MAX` (4000) characters. The host writes the same string to `summary` and to `component.fallbackText`.
+- `path` is `""`: these cards have no separate result file, and the existing delivery `path` field is required and display-only. `briefing` is `false`. `failure`, `failureCode`, `failureDetail`, `needsSetup` and `badge` are omitted.
+- The top-level `botId` and `botName` are always present and equal to `component.botId` and `component.botName`. The top-level `taskId` is present when `component.taskId` is present, and equal to it.
+- `component` is an additive optional field holding the structured card, tagged on `kind`: `"gallery"` or `"option_board"`. The host always sends it on these cards; ordinary delivery events omit it.
+- The card's `id` is unique to the card. It is pushed again with the same `id` and the same `createdAt` when it changes (an answered option board). As for every other card, the client replaces the existing card in place by `id`, on the group `/events` list and on SSE, so the update does not add a second card.
+- With `threadRootId`, an additive optional field, the card is a reply in that thread. The host includes it in that thread's response, whether or not a task posted it.
+- These cards count as unread like other delivery cards, once, by `createdAt`; an answer does not add another unread. Posting a card does not itself open a bro-opened round.
 
-The host serializes a card with `ComponentMessage` (the `message` fields plus `component`), because `Event::Message` has no `component` field and does not gain one.
+An old client decodes the event as `Event::Delivery`, ignores the unknown `component` field, and renders `summary` as plain text attributed to `botName` on the group `/events` list, on SSE and in thread pages. A v0.4.14 client reads each raw event with `component_of` before rendering: `Card` renders the card instead of `summary`; `Absent` is an ordinary event; `Unusable` (unknown `component.kind`, malformed `component`, `fallbackText` empty or different from `summary`, or `component` on an event that is not a delivery) is rendered as the old client renders it. Contract tests decode both card kinds with the unchanged `Event` and `ThreadEvents` types and check the plain-text `summary` and `botName` on all three paths.
+
+The host serializes a card with `ComponentDelivery` (the `delivery` fields plus the additive fields), because `Event::Delivery` has no `component` field and does not gain one.
 
 ### Gallery
 
@@ -2284,7 +2292,7 @@ The host serializes a card with `ComponentMessage` (the `message` fields plus `c
 - `caption`: optional, at most `GALLERY_CAPTION_MAX` (200) characters.
 - A gallery does not change after it is posted.
 
-`POST /api/groups/{id}/galleries`, body `CreateGallery`: `{"botId","fallbackText","title"?,"items":[{"imageId","alt","caption"?}],"threadRootId"?}`. Unknown fields are rejected. 201 the card event (`ComponentMessage`).
+`POST /api/groups/{id}/galleries`, body `CreateGallery`: `{"botId","fallbackText","title"?,"items":[{"imageId","alt","caption"?}],"threadRootId"?}`. Unknown fields are rejected. 201 the card event (`ComponentDelivery`).
 
 ### Option board
 
@@ -2297,18 +2305,30 @@ The host serializes a card with `ComponentMessage` (the `message` fields plus `c
 ```
 
 - `question`: required, non-empty after trimming, at most `OPTION_BOARD_QUESTION_MAX` (200) characters.
-- `options`: `OPTION_BOARD_OPTIONS_MIN` to `OPTION_BOARD_OPTIONS_MAX` (2 to 10). `id` and `label` non-empty after trimming, at most 64 and 80 characters; `id`s unique. `description` optional, at most 200 characters.
+- `options`: `OPTION_BOARD_OPTIONS_MIN` to `OPTION_BOARD_OPTIONS_MAX` (2 to 10). `id` non-empty after trimming, at most 64 characters; `id`s unique. Each `label` is 1 to 80 Unicode scalar values (`OPTION_BOARD_OPTION_LABEL_MIN` to `OPTION_BOARD_OPTION_LABEL_MAX`) and non-empty after trimming; an empty, whitespace-only or longer label is 400 `option_board_label_invalid`. `description` optional, at most 200 characters.
 - `multi`: `false` means exactly one option; `true` means one or more.
 - `answer`, `answeredAt` and `answeredBy` are always present and `null` until answered, as on the choice card. `answeredByUserId` is present only after an answer.
-- After an answer the host sets `answer`, `answeredAt`, `answeredBy` and `answeredByUserId`, rewrites `fallbackText` and `body` to `option_board_answered_fallback`: the original `fallbackText`, a newline, `已选：` and the chosen labels joined by `、`, and pushes the same `id` again. Old clients then see the answer as plain text too.
+- After an answer the host sets `answer`, `answeredAt`, `answeredBy` and `answeredByUserId`, rewrites `fallbackText` and `summary` to `option_board_answered_fallback`: the original `fallbackText`, a newline, `已选：` and the chosen labels joined by `、`, and pushes the same `id` again. Old clients then see the answer as plain text too.
 
 `POST /api/groups/{id}/option-boards`, body `CreateOptionBoard`: `{"botId","fallbackText","question","options":[{"id","label","description"?}],"multi"?,"threadRootId"?}`. Unknown fields are rejected. 201 the card event.
 
-`POST /api/option-boards/{id}/answer`, body `AnswerOptionBoard`: `{"answer":[option ids],"answeredBy"?}`. `{id}` is the card's message id. 200 the card event after the answer. A board is answered once.
+`POST /api/option-boards/{id}/answer`, body `AnswerOptionBoard`: `{"answer":[option ids],"answeredBy"?,"followUp"?}`. `{id}` is the card's event id. 200 the card event after the answer. A board is answered once.
 
 **Who may answer.** Only the owner of the bro that posted the board (`component.botId`), the same rule as approval cards, secret request cards and draft cards. Anyone else who can read the group, admins included, gets 403 `not_bro_owner`. A caller who cannot read the group gets 404 `option_board_not_found`, the same as an unknown id.
 
-Answering does not change any task state: the board does not block the bro.
+A board does not block the bro while it waits for an answer. Polling `GET /api/groups/{id}/events?since=…` uses the answered board's `answeredAt` as its changed time, and its `createdAt` before that. Existing delivery cards keep their existing changed time.
+
+### Follow-up after an answer
+
+Answering starts one follow-up turn by default (`AnswerOptionBoard::wants_follow_up`). The answer request may include `followUp`, a boolean: omitted or `true` starts the follow-up; `false` records the answer and starts nothing. A present value that is not a boolean, including `null`, is 400 `bad_request` and records nothing.
+
+- The follow-up is a new task for the bro that posted the board, in the same group, with that bro's own permissions and approvals. Its prompt contains the board's `question` and the chosen options' ids and labels. It starts only for that bro and does not open a round for other bros.
+- If the card is in a thread, the follow-up task keeps the same `threadRootId`.
+- If that bro is busy in the conversation, the follow-up waits until it is free, as other turns do.
+- The host records the answer and schedules the follow-up atomically. A second or concurrent answer gets 409 and starts no second follow-up; an invalid answer starts none.
+- **Paused bro.** If the bro is paused when the owner answers, the host still records the answer and returns 200, but does not start or queue a follow-up. The answered event has the top-level additive field `followUpSkipped`: `"bro_paused"` (`FOLLOW_UP_SKIPPED_BRO_PAUSED`). It is stored with the card and returned on every later read. Resuming the bro does not replay the skipped follow-up.
+- `followUpSkipped` is omitted when `None`: on galleries, on unanswered boards, when a follow-up was started, and when the request sent `followUp: false` (the caller disabled it, so even a paused bro does not set it). It is a string, so clients accept future reasons.
+- Old clients ignore `followUpSkipped` and still show the answered `summary`.
 
 ### Validation order (v0.4.14)
 
@@ -2321,28 +2341,47 @@ Answering does not change any task state: the board does not block the bro.
 5. `botId` is not a current member of the group: 400 `bot_not_in_group`.
 6. Body checks, in the order of `validate_gallery` / `validate_option_board`: `fallbackText`, then the gallery items or the question and options.
 7. Gallery only: an `imageId` unknown or from another group: 404 `image_attachment_not_found`.
-8. `threadRootId` present and not a valid thread root of the group: the existing thread-root error.
+8. `threadRootId` present and not a valid thread root of the group: the existing thread-root error (404 `thread_not_found` if missing or in another group; 400 `bad_thread_root` if it is itself a reply).
 
 `POST /api/option-boards/{id}/answer`:
 
 1. Not authenticated: 401 `token_rejected`.
 2. Unknown id, an id that is not an option board, or the caller cannot read its group: 404 `option_board_not_found`.
 3. The caller is not the owner of the bro that posted the board: 403 `not_bro_owner`.
-4. Invalid body: 400 `bad_request` (malformed JSON, unknown field, missing `answer`, or `answeredBy` not one line of at most 40 characters), 400 `option_board_answer_invalid` (single-select without exactly one id, multi-select with none, or repeated ids), or 400 `choice_no_such_option` (an id that is not an option).
+4. Invalid body: 400 `bad_request` (malformed JSON, unknown field, missing `answer`, `followUp` present and not a boolean, or `answeredBy` not one line of at most 40 characters), 400 `option_board_answer_invalid` (single-select without exactly one id, multi-select with none, or repeated ids), or 400 `choice_no_such_option` (an id that is not an option).
 5. Already answered: 409 `option_board_already_answered`.
 
 A caller who is not the owner gets 403 even on an answered board, as with approvals.
 
-### How a bro posts a card (proposed)
+### How a bro posts a card
 
 Two entry points, as for delegations:
 
 1. **Directive.** A line in the bro's own final delivered reply:
    - `robroz-gallery:{CreateGallery JSON}` (`GALLERY_LINE_PREFIX`)
    - `robroz-option-board:{CreateOptionBoard JSON}` (`OPTION_BOARD_LINE_PREFIX`)
-
-   `botId` must be the replying bro. The same line rules as `robroz-delegate:` apply (`parse_component_directives_with_sources`): only the final delivered reply is read; fenced, block-quoted and indented lines are ignored; a line that appeared verbatim in tool output, a web page, a fetched file or an MCP result of the same task is ignored; a line whose JSON or body is invalid is ignored. An ignored line stays ordinary text in the reply and writes exactly one log line `component directive ignored: taskId=<task id> reason=<reason code>` (`ignored_component_log`), without the directive. A line that passes is removed from the delivered reply text, and the card is posted in the task's group, in the task's thread when the task has one.
 2. **Endpoint.** The two `POST` endpoints above.
+
+**Directive rules.** The same anti-injection rules as `robroz-delegate:` apply. The host MUST use `parse_component_directives_with_sources`, or equivalent logic.
+
+- Only the bro's own final delivered reply for that task is read. The host never reads card directives in tool output or command output, web pages, fetched files, MCP results, `robroz-progress:` lines, intermediate replies, or quoted replies. A silent reply (`robroz-silent`) creates nothing.
+- Inside the final reply, lines in a fenced code block, Markdown block quotes, and lines indented by four or more spaces or a tab are ignored.
+- The host MUST NOT honour a line if that exact line, after trimming leading and trailing Unicode whitespace, appeared in any tool output (including command output), web page, fetched file or MCP result that the bro received during that same task. This includes earlier steps and failed calls, before any truncation or redaction for display. The comparison is case-sensitive, and the trimmed line matches as a contiguous substring. Only the matching lines are ignored. If the host cannot retain or recover this external content, it MUST NOT honour any card directive of that reply.
+- A line whose JSON is invalid, whose body fails validation, or whose `botId` is not the replying bro is ignored (`not_bro_owner` for another bro).
+- A directive line in the final reply that is ignored creates no card, stays ordinary text in the reply, does not fail the task, and writes exactly one log line:
+
+  `component directive ignored: taskId=<task id> reason=<reason code>`
+
+  (`ignored_component_log`). When more than one reason applies, only the first is logged. The log line contains only the task id and the reason code, never the directive, the reply or external content. Reason codes: `component_line_quoted`, `component_line_from_tool_output`, `bad_request`, the body validation codes above, `image_attachment_not_found` and `not_bro_owner`.
+- A line that passes is removed from the delivered reply text, and the card is posted in the task's group, with the task's `taskId`, in the task's thread when the task has one. The task's thread decides where a directive card goes.
+
+### Decisions (v0.4.14)
+
+1. Cards are delivered as `delivery` events, with `fallbackText` in `summary` and an optional `component`, because v0.4.13 types decode them on the group list, SSE and the thread endpoint and retain `botName`.
+2. Bros post cards with `robroz-gallery:` and `robroz-option-board:` directive lines, under the same anti-injection rules as `robroz-delegate:`, or through the creation endpoints.
+3. Only the owner of the bro that posted an option board may answer it; anyone else who can see it gets 403 `not_bro_owner`. The answer checks run 401 → 404 → 403 → 400 → 409.
+4. Limits: 1 to 9 images, 2 to 10 options, `fallbackText` at most 4000 characters, and each option label 1 to 80 characters.
+5. An answer triggers a follow-up turn of that bro by default; `followUp: false` turns it off; a paused bro keeps the answer and skips the follow-up with `followUpSkipped: "bro_paused"`.
 
 ### Error codes (v0.4.14)
 
@@ -2350,7 +2389,7 @@ New:
 
 - 400 `fallback_text_required`, 400 `fallback_text_too_long`
 - 400 `gallery_items_count`, 400 `gallery_alt_required`, 400 `gallery_alt_too_long`, 400 `gallery_caption_too_long`, 400 `gallery_title_too_long`, 400 `gallery_image_duplicate`
-- 400 `option_board_question_required`, 400 `option_board_question_too_long`, 400 `option_board_options_count`, 400 `option_board_option_invalid`, 400 `option_board_option_duplicate`
+- 400 `option_board_question_required`, 400 `option_board_question_too_long`, 400 `option_board_options_count`, 400 `option_board_option_invalid`, 400 `option_board_label_invalid`, 400 `option_board_option_duplicate`
 - 400 `option_board_answer_invalid`
 - 404 `option_board_not_found`
 - 409 `option_board_already_answered`
@@ -2361,13 +2400,16 @@ Reused: 401 `token_rejected`, 404 `group_not_found`, 403 `not_group_member`, 400
 
 | # | Test |
 | --- | --- |
-| 1 | A gallery and an option board posted in a group appear on `GET /api/groups/{id}/events` and on SSE as `message` events with `kind` `"text"`, `body` equal to `component.fallbackText`, and `component`. |
-| 2 | A card posted with `threadRootId` appears in `GET /api/groups/{id}/threads/{rootMessageId}`; the response decodes as `ThreadEvents` with the v0.4.13 types, and the card's `body` is its `fallbackText`. |
-| 3 | Decoding the group `/events` list per item and SSE frames per frame with the v0.4.13 `Event` keeps every card as a text message. |
+| 1 | A gallery and an option board posted in a group appear on `GET /api/groups/{id}/events` and on SSE as `delivery` events, with `summary` equal to `component.fallbackText`, `path` `""`, `briefing` false, top-level `botId` and `botName` equal to those in `component`, and `component`. |
+| 2 | A card posted with `threadRootId` appears in `GET /api/groups/{id}/threads/{rootMessageId}`; the response decodes as `ThreadEvents` with the v0.4.13 types, and the card's `summary` is its `fallbackText` with `botName` set. This holds for cards created by an endpoint and by a directive. |
+| 3 | Decoding the group `/events` list per item and SSE frames per frame with the v0.4.13 `Event` keeps every card as a delivery with the fallback text in `summary` and the bro's `botName`. |
 | 4 | Gallery limits: 0 or 10 items 400 `gallery_items_count`; empty `alt` 400 `gallery_alt_required`; over-long `alt`, `caption`, `title` and `fallbackText` give their 400 codes; empty `fallbackText` 400 `fallback_text_required`; repeated `imageId` 400 `gallery_image_duplicate`; unknown or cross-group `imageId` 404 `image_attachment_not_found`. |
-| 5 | Option board limits: 1 or 11 options 400 `option_board_options_count`; empty question 400 `option_board_question_required`; empty or duplicate option ids 400 `option_board_option_invalid` / `option_board_option_duplicate`. |
-| 6 | Answer: the owner answers once, 200, and the card is pushed again with the same `id`, `answer` set, and `body` ending in `已选：…`; a second answer 409 `option_board_already_answered`; an unknown option 400 `choice_no_such_option`; a bad selection 400 `option_board_answer_invalid`. |
+| 5 | Option board limits: 1 or 11 options 400 `option_board_options_count`; empty question 400 `option_board_question_required`; empty or duplicate option ids 400 `option_board_option_invalid` / `option_board_option_duplicate`; an empty, whitespace-only or 81-character label 400 `option_board_label_invalid`; labels of 1 and 80 characters are accepted. |
+| 6 | Answer: the owner answers once, 200, and the card is pushed again with the same `id`, `answer` set, and `summary` ending in `已选：…`; a second answer 409 `option_board_already_answered`; an unknown option 400 `choice_no_such_option`; a bad selection 400 `option_board_answer_invalid`. |
 | 7 | Answer by someone who is not the bro's owner, an admin included: 403 `not_bro_owner`, also when the board is already answered. A caller who cannot read the group: 404 `option_board_not_found`. |
 | 8 | Validation order on answer: unauthenticated 401 before 404; unknown id 404 before body errors; non-owner 403 before body errors; body errors 400 before 409 already answered. |
-| 9 | Directives: a valid `robroz-gallery:` / `robroz-option-board:` line in the bro's final reply posts the card and is removed from the reply; fenced, quoted, indented, copied-from-tool-output and invalid lines post nothing, stay text, and each writes one log line with the task id and reason code and no directive content. |
+| 9 | Directives: a valid `robroz-gallery:` / `robroz-option-board:` line in the bro's final reply posts the card and is removed from the reply; directives in tool output, intermediate replies or progress lines post nothing; fenced, quoted, indented and invalid lines, and final-reply lines copied from tool output, a web page, a fetched file or an MCP result, post nothing, stay text, and each ignored line in the final reply writes one log line with the task id and reason code and no directive content. |
 | 10 | Existing events are unchanged: responses without cards serialize byte-for-byte as at `contract-v0.4.13`. |
+| 11 | After an answer, the card is pushed again with the same `id`. An old client reading `/events` (full and `?since=`) and SSE replaces the original card in place; there is one card with that `id`, at the same position, on each path. |
+| 12 | Follow-up: an answer without `followUp`, or with `followUp: true`, starts one follow-up turn for the posting bro in the same group and thread, with the chosen options in its prompt. A concurrent or repeated answer starts no second one. `followUp: false` records the answer and starts none. A non-boolean `followUp` is 400 `bad_request` and records nothing. |
+| 13 | Paused bro: an answer is recorded and returns 200; no follow-up task or queued turn is created; the response and the re-pushed event carry `followUpSkipped: "bro_paused"`, also on later reads. Resuming the bro does not start it. Otherwise `followUpSkipped` is absent. |
