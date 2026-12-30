@@ -69,6 +69,7 @@ mod triggers;
 pub mod turns;
 mod unread;
 pub mod usage;
+mod user_tokens;
 mod users;
 mod voice;
 pub use users::CurrentUser;
@@ -357,11 +358,12 @@ impl Host {
             draft_sender: self.draft_sender.clone(),
         };
         let router = router_from(state.clone()).layer(axum::middleware::from_fn(users::identify));
-        let authed = auth::require_token_with_config(
+        let authed = auth::require_token_with_user_tokens(
             router,
             self.token.clone(),
             auth::AuthRateLimiter::default(),
             self.trusted_proxies.clone(),
+            Some(self.db.clone()),
         );
         // External webhook entry: authenticated solely by HMAC-SHA256 signature (no user token).
         let hooks = Router::new()
@@ -485,6 +487,18 @@ pub fn router(db_path: &Path) -> rusqlite::Result<Router> {
 fn router_from(state: AppState) -> Router {
     Router::new()
         .route("/api/me", get(users::me))
+        .route(
+            "/api/users",
+            post(user_tokens::create_user).get(user_tokens::list_users),
+        )
+        .route(
+            "/api/users/{id}/tokens",
+            post(user_tokens::create_token).get(user_tokens::list_tokens),
+        )
+        .route(
+            "/api/tokens/{id}",
+            axum::routing::delete(user_tokens::revoke_token),
+        )
         .route("/api/groups", post(create_group).get(list_groups))
         .route(
             "/api/groups/{id}",
@@ -873,6 +887,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     group_settings::migrate(conn)?;
     drafts::migrate(conn)?;
     bro_runtime::migrate(conn)?;
+    // Wave 6 (contract-v0.4.9): per-user tokens.
+    user_tokens::migrate(conn)?;
     // Last: its triggers name columns the migrations above add.
     event_log::migrate(conn)?;
     Ok(())
@@ -1822,6 +1838,8 @@ mod wave3_tests;
 mod wave4_tests;
 #[cfg(test)]
 mod wave5_tests;
+#[cfg(test)]
+mod wave6_tests;
 
 #[cfg(test)]
 mod tests {

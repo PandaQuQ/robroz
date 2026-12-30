@@ -25,6 +25,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use rusqlite::Connection;
 
 /// Shortest token accepted, so a non-loopback host is not guarded by `123`.
 pub const TOKEN_MIN_LEN: usize = 16;
@@ -370,6 +371,8 @@ struct AuthMiddlewareState {
     token: ApiToken,
     limiter: AuthRateLimiter,
     trusted_proxies: TrustedProxies,
+    /// Database holding per-user tokens (contract-v0.4.9). None accepts only the env token.
+    db: Option<Arc<Mutex<Connection>>>,
 }
 
 /// Wraps `router` so every request carries the bearer token. `None` leaves it open.
@@ -389,6 +392,19 @@ pub fn require_token_with_config(
     limiter: AuthRateLimiter,
     trusted_proxies: TrustedProxies,
 ) -> Router {
+    require_token_with_user_tokens(router, token, limiter, trusted_proxies, None)
+}
+
+/// Like [require_token_with_config], also accepting per-user tokens stored in the database
+/// (contract-v0.4.9). Per-user tokens are only checked when an env token is set:
+/// with None the router stays open, exactly as before.
+pub fn require_token_with_user_tokens(
+    router: Router,
+    token: Option<ApiToken>,
+    limiter: AuthRateLimiter,
+    trusted_proxies: TrustedProxies,
+    db: Option<Arc<Mutex<Connection>>>,
+) -> Router {
     match token {
         None => router,
         Some(token) => {
@@ -396,6 +412,7 @@ pub fn require_token_with_config(
                 token,
                 limiter,
                 trusted_proxies,
+                db,
             };
             router.layer(middleware::from_fn_with_state(state, check_bearer))
         }
@@ -442,6 +459,17 @@ async fn check_bearer(
         .and_then(|v| v.strip_prefix("Bearer "));
     if given.is_some_and(|g| state.token.matches(g)) {
         return next.run(request).await;
+    }
+    // Per-user token: acts as the user it is bound to. Revoked, expired or
+    // unknown tokens fall through to the same 401 as a wrong token.
+    if let (Some(g), Some(db)) = (given, state.db.as_ref()) {
+        if let Some(user_id) = crate::user_tokens::authenticate(db, g) {
+            let mut request = request;
+            request
+                .extensions_mut()
+                .insert(crate::users::CurrentUser(user_id));
+            return next.run(request).await;
+        }
     }
 
     if let Some(retry_after) = state.limiter.record_failure(bucket, now) {
