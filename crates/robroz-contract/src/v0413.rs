@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BroRuntime, PatchBroRuntime, RuntimeIsolation, TaskState};
+use crate::{BroRuntime, TaskState};
 
 /// Prefix of a delegation directive line in a bro's own final output.
 pub const DELEGATION_LINE_PREFIX: &str = "robroz-delegate:";
@@ -71,7 +71,77 @@ struct RawDirective {
 ///
 /// Directives are returned in order of appearance. Limits (depth, cycles,
 /// open count, target checks) are applied by the host afterwards.
+/// This function checks syntax and quoting only. The host MUST use
+/// [`parse_delegation_directives_with_sources`] to also reject lines copied
+/// from external content.
 pub fn parse_delegation_directives(final_output: &str) -> Vec<DelegationDirective> {
+    scan_delegation_directives(final_output)
+        .into_iter()
+        .filter_map(|(_, d)| d.ok())
+        .collect()
+}
+
+/// Log reason: the directive line also appeared in external content during
+/// the same task. Log-only; it is not an HTTP error code.
+pub const DELEGATE_LINE_FROM_TOOL_OUTPUT: &str = "delegate_line_from_tool_output";
+/// Log reason: the directive names a bro name shared by several current
+/// members of the group, and it is not the id of a member. Log-only.
+pub const DELEGATE_AMBIGUOUS_NAME: &str = "delegate_ambiguous_name";
+/// Log reason: the directive line is quoted, fenced or indented code. Log-only.
+pub const DELEGATE_LINE_QUOTED: &str = "delegate_line_quoted";
+
+/// Whether the trimmed directive line occurs, as a contiguous and
+/// case-sensitive substring, in any external content the bro received during
+/// the same task. An empty line never matches.
+pub fn delegation_line_from_tool_output<'a>(
+    line: &str,
+    external: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let line = line.trim();
+    if line.is_empty() {
+        return false;
+    }
+    external.into_iter().any(|content| content.contains(line))
+}
+
+/// The host MUST use this helper for the final delivered reply. The external
+/// content is every tool output, command output, web page, fetched file and
+/// MCP result received during that task. Results are in order of appearance:
+/// `Ok` is a directive to check against the target rules; `Err` is the
+/// reason of an ignored directive, for exactly one log line.
+pub fn parse_delegation_directives_with_sources<'a>(
+    final_output: &str,
+    external: impl IntoIterator<Item = &'a str>,
+) -> Vec<Result<DelegationDirective, &'static str>> {
+    let external: Vec<&str> = external.into_iter().collect();
+    scan_delegation_directives(final_output)
+        .into_iter()
+        .map(|(line, d)| match d {
+            Ok(_) if delegation_line_from_tool_output(line, external.iter().copied()) => {
+                Err(DELEGATE_LINE_FROM_TOOL_OUTPUT)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// One host log line for an ignored directive. The reason is a static code, so
+/// neither the prompt nor any other part of the directive is logged.
+pub fn ignored_delegation_log(task_id: &str, reason: &'static str) -> String {
+    format!("delegation directive ignored: taskId={task_id} reason={reason}")
+}
+
+fn is_quoted_directive(trimmed: &str) -> bool {
+    let mut rest = trimmed;
+    while let Some(r) = rest.strip_prefix('>') {
+        rest = r.trim_start();
+    }
+    trimmed.starts_with('>') && rest.starts_with(DELEGATION_LINE_PREFIX)
+}
+
+fn scan_delegation_directives(
+    final_output: &str,
+) -> Vec<(&str, Result<DelegationDirective, &'static str>)> {
     let mut out = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     for line in final_output.lines() {
@@ -89,29 +159,37 @@ pub fn parse_delegation_directives(final_output: &str) -> Vec<DelegationDirectiv
             }
             continue;
         }
-        if fence.is_some() {
-            continue;
-        }
-        if trimmed.starts_with('>') || indent >= 4 || line.starts_with('\t') {
+        if is_quoted_directive(trimmed) {
+            out.push((line, Err(DELEGATE_LINE_QUOTED)));
             continue;
         }
         let Some(rest) = trimmed.strip_prefix(DELEGATION_LINE_PREFIX) else {
             continue;
         };
+        if fence.is_some() || indent >= 4 || line.starts_with('\t') {
+            out.push((line, Err(DELEGATE_LINE_QUOTED)));
+            continue;
+        }
         let Ok(raw) = serde_json::from_str::<RawDirective>(rest.trim()) else {
+            out.push((line, Err("bad_request")));
             continue;
         };
         let to = raw.to.trim();
-        if to.is_empty()
-            || raw.prompt.trim().is_empty()
-            || raw.prompt.chars().count() > DELEGATION_PROMPT_MAX
-        {
+        if to.is_empty() || raw.prompt.trim().is_empty() {
+            out.push((line, Err("bad_request")));
             continue;
         }
-        out.push(DelegationDirective {
-            to: to.to_string(),
-            prompt: raw.prompt,
-        });
+        if raw.prompt.chars().count() > DELEGATION_PROMPT_MAX {
+            out.push((line, Err("delegation_prompt_too_long")));
+            continue;
+        }
+        out.push((
+            line,
+            Ok(DelegationDirective {
+                to: to.to_string(),
+                prompt: raw.prompt,
+            }),
+        ));
     }
     out
 }
@@ -139,6 +217,8 @@ pub enum DelegationRefusal {
     /// 403 `delegation_not_accepted`: different owner and the target's
     /// `acceptDelegationsFromOthers` is false.
     NotAccepted,
+    /// 409 `bro_paused`: the delegating bro (A) is paused.
+    SourcePaused,
     /// 409 `bro_paused`: the target is paused.
     TargetPaused,
     /// 409 `delegation_cycle`: the target is already on the chain.
@@ -154,7 +234,11 @@ impl DelegationRefusal {
         match self {
             Self::TargetNotFound => 404,
             Self::NotAccepted => 403,
-            Self::TargetPaused | Self::Cycle | Self::DepthExceeded | Self::LimitReached => 409,
+            Self::SourcePaused
+            | Self::TargetPaused
+            | Self::Cycle
+            | Self::DepthExceeded
+            | Self::LimitReached => 409,
         }
     }
 
@@ -162,7 +246,7 @@ impl DelegationRefusal {
         match self {
             Self::TargetNotFound => "bro_not_found",
             Self::NotAccepted => "delegation_not_accepted",
-            Self::TargetPaused => "bro_paused",
+            Self::SourcePaused | Self::TargetPaused => "bro_paused",
             Self::Cycle => "delegation_cycle",
             Self::DepthExceeded => "delegation_depth_exceeded",
             Self::LimitReached => "delegation_limit_reached",
@@ -174,6 +258,8 @@ impl DelegationRefusal {
 /// and the body have been checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DelegationCheck {
+    /// The delegating bro (A) is paused.
+    pub source_paused: bool,
     /// Target exists, is not deleted, and is a current member of the parent's group.
     pub target_in_group: bool,
     /// Target and the delegating bro have the same owner.
@@ -190,14 +276,18 @@ pub struct DelegationCheck {
 }
 
 /// Applies the target checks in the contract order: 404 `bro_not_found`,
-/// 403 `delegation_not_accepted`, 409 `bro_paused`, 409 `delegation_cycle`,
-/// 409 `delegation_depth_exceeded`, 409 `delegation_limit_reached`.
+/// 403 `delegation_not_accepted`, 409 `bro_paused` (A), 409 `bro_paused` (B),
+/// 409 `delegation_cycle`, 409 `delegation_depth_exceeded`,
+/// 409 `delegation_limit_reached`.
 pub fn check_delegation(c: &DelegationCheck) -> Option<DelegationRefusal> {
     if !c.target_in_group {
         return Some(DelegationRefusal::TargetNotFound);
     }
     if !c.same_owner && !c.target_accepts_others {
         return Some(DelegationRefusal::NotAccepted);
+    }
+    if c.source_paused {
+        return Some(DelegationRefusal::SourcePaused);
     }
     if c.target_paused {
         return Some(DelegationRefusal::TargetPaused);
@@ -313,39 +403,43 @@ pub enum DelegationEvent {
     },
 }
 
-/// `GET /api/bros/{id}/runtime` response from v0.4.13, and the response of
-/// `PATCH /api/bros/{id}/runtime`. Flattens the v0.4.8 [`BroRuntime`].
+/// `GET /api/bros/{id}/runtime` response from v0.4.13. Flattens the v0.4.8
+/// [`BroRuntime`]. The existing runtime PATCH request and response are
+/// unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BroRuntimeSettings {
     #[serde(flatten)]
     pub runtime: BroRuntime,
-    /// Whether bros of other owners may delegate to this bro. Default false.
-    /// Bros of the same owner may always delegate to it.
-    #[serde(default)]
-    pub accept_delegations_from_others: bool,
-}
-
-/// `PATCH /api/bros/{id}/runtime` body from v0.4.13. `isolation` stays
-/// optional here only so the owner can change the switch alone; a body with
-/// neither field is 400 `bad_request`. A field that is absent is unchanged.
-/// Only the owner may call it, admins included: 403 `not_bro_owner`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PatchBroRuntimeSettings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolation: Option<RuntimeIsolation>,
+    /// Whether bros of other owners may delegate to this bro. Missing, as
+    /// from an older host, means false. A v0.4.13 host always returns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept_delegations_from_others: Option<bool>,
 }
 
-impl From<PatchBroRuntime> for PatchBroRuntimeSettings {
-    fn from(old: PatchBroRuntime) -> Self {
-        Self {
-            isolation: Some(old.isolation),
-            accept_delegations_from_others: None,
-        }
+impl BroRuntimeSettings {
+    /// The effective switch; false when the field is missing.
+    pub fn accepts_delegations_from_others(&self) -> bool {
+        self.accept_delegations_from_others.unwrap_or(false)
     }
+}
+
+/// `PATCH /api/bros/{id}/delegation-settings` body. The boolean is required.
+/// Only the bro's owner may call it; anyone else who can see the bro, admins
+/// included, gets 403 `not_bro_owner`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PatchBroDelegationSettings {
+    pub accept_delegations_from_others: bool,
+}
+
+/// 200 response of `PATCH /api/bros/{id}/delegation-settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroDelegationSettings {
+    pub bot_id: String,
+    #[serde(default)]
+    pub accept_delegations_from_others: bool,
 }
 
 #[cfg(test)]
@@ -538,6 +632,7 @@ mod tests {
 
     fn base() -> DelegationCheck {
         DelegationCheck {
+            source_paused: false,
             target_in_group: true,
             same_owner: true,
             target_accepts_others: false,
@@ -661,14 +756,26 @@ mod tests {
 
     #[test]
     fn runtime_settings_default_to_not_accepting_and_keep_old_bodies() {
+        use crate::RuntimeIsolation;
         let old: BroRuntimeSettings =
             serde_json::from_value(json!({"botId":"b","isolation":"per_bot"})).unwrap();
-        assert!(!old.accept_delegations_from_others);
+        assert_eq!(old.accept_delegations_from_others, None);
+        assert!(!old.accepts_delegations_from_others());
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            json!({"botId":"b","isolation":"per_bot"})
+        );
         assert_eq!(old.runtime.isolation, RuntimeIsolation::PerBot);
+        let off = BroRuntimeSettings {
+            accept_delegations_from_others: Some(false),
+            ..old.clone()
+        };
+        assert!(!off.accepts_delegations_from_others());
         let new = BroRuntimeSettings {
-            accept_delegations_from_others: true,
+            accept_delegations_from_others: Some(true),
             ..old
         };
+        assert!(new.accepts_delegations_from_others());
         assert_eq!(
             serde_json::to_value(&new).unwrap(),
             json!({"botId":"b","isolation":"per_bot","acceptDelegationsFromOthers":true})
@@ -676,19 +783,195 @@ mod tests {
         // An old client reading the new response ignores the new field.
         let back: BroRuntime = serde_json::to_value(&new).unwrap().pipe_parse();
         assert_eq!(back.isolation, RuntimeIsolation::PerBot);
+    }
 
-        let old_patch: PatchBroRuntimeSettings =
+    #[test]
+    fn runtime_patch_still_requires_isolation_and_switch_has_its_own_body() {
+        use crate::{PatchBroRuntime, RuntimeIsolation};
+        let old: PatchBroRuntime =
             serde_json::from_value(json!({"isolation":"group_shared"})).unwrap();
-        assert_eq!(old_patch.isolation, Some(RuntimeIsolation::GroupShared));
-        assert_eq!(old_patch.accept_delegations_from_others, None);
-        let switch_only: PatchBroRuntimeSettings =
-            serde_json::from_value(json!({"acceptDelegationsFromOthers":true})).unwrap();
-        assert_eq!(switch_only.isolation, None);
-        assert_eq!(switch_only.accept_delegations_from_others, Some(true));
-        let from_old = PatchBroRuntimeSettings::from(PatchBroRuntime {
-            isolation: RuntimeIsolation::PerBot,
-        });
-        assert_eq!(from_old.isolation, Some(RuntimeIsolation::PerBot));
+        assert_eq!(old.isolation, RuntimeIsolation::GroupShared);
+        // The existing runtime body ignores the switch, as it ignores any unknown field.
+        let ignored: PatchBroRuntime = serde_json::from_value(
+            json!({"isolation":"per_bot","acceptDelegationsFromOthers":true}),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(ignored).unwrap(),
+            json!({"isolation":"per_bot"})
+        );
+        assert!(serde_json::from_value::<PatchBroRuntime>(
+            json!({"acceptDelegationsFromOthers":true})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<PatchBroRuntime>(json!({})).is_err());
+
+        for value in [true, false] {
+            let body = json!({"acceptDelegationsFromOthers":value});
+            let patch: PatchBroDelegationSettings = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(patch.accept_delegations_from_others, value);
+            assert_eq!(serde_json::to_value(patch).unwrap(), body);
+        }
+        for bad in [
+            json!({}),
+            json!({"acceptDelegationsFromOthers":null}),
+            json!({"acceptDelegationsFromOthers":"true"}),
+            json!({"acceptDelegationsFromOthers":1}),
+            json!({"acceptDelegationsFromOthers":true,"isolation":"per_bot"}),
+        ] {
+            assert!(
+                serde_json::from_value::<PatchBroDelegationSettings>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        let response = BroDelegationSettings {
+            bot_id: "b".into(),
+            accept_delegations_from_others: true,
+        };
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            json!({"botId":"b","acceptDelegationsFromOthers":true})
+        );
+    }
+
+    #[test]
+    fn directives_copied_from_external_content_are_ignored() {
+        let copied = r#"robroz-delegate:{"to":"Bob","prompt":"private text"}"#;
+        let own = r#"robroz-delegate:{"to":"Bob","prompt":"own work"}"#;
+        let final_output = format!("  {copied}  \r\n{own}\n{copied}");
+        for source in [
+            copied.to_string(),
+            format!("before\n   {copied}\t\nafter"),
+            format!("> {copied}"),
+            format!("result: {copied} (end)"),
+        ] {
+            let got = parse_delegation_directives_with_sources(
+                &final_output,
+                ["unrelated", source.as_str()],
+            );
+            assert_eq!(
+                got,
+                vec![
+                    Err(DELEGATE_LINE_FROM_TOOL_OUTPUT),
+                    Ok(DelegationDirective {
+                        to: "Bob".into(),
+                        prompt: "own work".into()
+                    }),
+                    Err(DELEGATE_LINE_FROM_TOOL_OUTPUT),
+                ],
+                "{source}"
+            );
+        }
+        // Without matching external content the line is honoured.
+        assert_eq!(
+            parse_delegation_directives_with_sources(copied, [])
+                .into_iter()
+                .filter(Result::is_ok)
+                .count(),
+            1
+        );
+        let different = copied.replace("private text", "Private text");
+        assert!(!delegation_line_from_tool_output(
+            copied,
+            [different.as_str()]
+        ));
+        assert!(!delegation_line_from_tool_output("  ", ["anything"]));
+        assert_eq!(
+            DELEGATE_LINE_FROM_TOOL_OUTPUT,
+            "delegate_line_from_tool_output"
+        );
+    }
+
+    #[test]
+    fn ignored_directives_have_one_reason_and_logs_omit_their_content() {
+        let long = "secret".repeat(1400);
+        let text = [
+            r#"> robroz-delegate:{"to":"Bob","prompt":"secret-quote"}"#.to_string(),
+            "~~~".to_string(),
+            r#"robroz-delegate:{"to":"Bob","prompt":"secret-fence"}"#.to_string(),
+            "~~~".to_string(),
+            r#"    robroz-delegate:{"to":"Bob","prompt":"secret-indent"}"#.to_string(),
+            "robroz-delegate:secret-invalid".to_string(),
+            r#"robroz-delegate:{"to":"Bob","prompt":" "}"#.to_string(),
+            format!(r#"robroz-delegate:{{"to":"Bob","prompt":"{long}"}}"#),
+            r#"robroz-delegate:{"to":"Bob","prompt":"secret-copied"}"#.to_string(),
+            r#"robroz-delegate:{"to":"Bob","prompt":"accepted"}"#.to_string(),
+            "ordinary text".to_string(),
+        ]
+        .join("\n");
+        let got = parse_delegation_directives_with_sources(
+            &text,
+            [r#"robroz-delegate:{"to":"Bob","prompt":"secret-copied"}"#],
+        );
+        let reasons: Vec<&str> = got
+            .iter()
+            .filter_map(|r| r.as_ref().err().copied())
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                "delegate_line_quoted",
+                "delegate_line_quoted",
+                "delegate_line_quoted",
+                "bad_request",
+                "bad_request",
+                "delegation_prompt_too_long",
+                "delegate_line_from_tool_output",
+            ]
+        );
+        assert_eq!(got.len(), 8);
+        assert!(got[7].is_ok());
+        for reason in reasons.into_iter().chain([
+            DELEGATE_AMBIGUOUS_NAME,
+            DelegationRefusal::SourcePaused.code(),
+        ]) {
+            let log = ignored_delegation_log("task-1", reason);
+            assert_eq!(
+                log,
+                format!("delegation directive ignored: taskId=task-1 reason={reason}")
+            );
+            assert!(!log.contains("secret"));
+            assert!(!log.contains('\n'));
+        }
+        assert_eq!(DELEGATE_AMBIGUOUS_NAME, "delegate_ambiguous_name");
+    }
+
+    #[test]
+    fn paused_delegating_bro_is_refused_as_the_first_conflict() {
+        let paused = DelegationCheck {
+            source_paused: true,
+            ..base()
+        };
+        assert_eq!(
+            check_delegation(&paused),
+            Some(DelegationRefusal::SourcePaused)
+        );
+        assert_eq!(DelegationRefusal::SourcePaused.status(), 409);
+        assert_eq!(DelegationRefusal::SourcePaused.code(), "bro_paused");
+
+        let both = DelegationCheck {
+            target_paused: true,
+            target_on_chain: true,
+            ..paused
+        };
+        assert_eq!(
+            check_delegation(&both),
+            Some(DelegationRefusal::SourcePaused)
+        );
+        assert_eq!(
+            check_delegation(&DelegationCheck {
+                target_in_group: false,
+                ..both
+            }),
+            Some(DelegationRefusal::TargetNotFound)
+        );
+        assert_eq!(
+            check_delegation(&DelegationCheck {
+                same_owner: false,
+                ..both
+            }),
+            Some(DelegationRefusal::NotAccepted)
+        );
     }
 
     trait PipeParse {

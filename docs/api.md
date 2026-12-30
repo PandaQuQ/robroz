@@ -2129,7 +2129,7 @@ Two entry points create the same thing:
 
 For either entry point the host creates a child task for B in the same group as A's task, assigned to B, with `parentTaskId` = A's task and `delegatedByBotId` = A (stored on the child task; exposed through `Delegation`). The child's prompt is the delegation `prompt`. B's turn is an ordinary task of B: it shows B's own status card and B speaks in the group under B's own name. A cannot speak for B.
 
-**Directive lines are read only from A's own final output.** The host parses `robroz-delegate:` lines only in the text of A's own final delivered reply for that task (`parse_delegation_directives`). It never parses them in:
+**Directive lines are read only from A's own final output.** The host parses `robroz-delegate:` lines only in the text of A's own final delivered reply for that task. The host MUST use `parse_delegation_directives_with_sources`, or equivalent logic. `parse_delegation_directives` alone only checks syntax and quoting and is not sufficient for the host. It never parses them in:
 
 - tool output or command output;
 - web pages or fetched files;
@@ -2138,6 +2138,34 @@ For either entry point the host creates a child task for B in the same group as 
 - quoted replies.
 
 Inside the final reply, a line is also ignored when it is quoted content: inside a fenced code block (``` or `~~~`), in a Markdown block quote (a line starting with `>`), or indented by four or more spaces or a tab. A line whose JSON is invalid, lacks `to` or `prompt`, has a non-string value, has an empty `to`, or has an empty or whitespace-only `prompt` is ignored. A directive whose `prompt` is longer than `DELEGATION_PROMPT_MAX` (8000) characters is ignored. An ignored or refused directive creates no child task and does not fail A's task. A silent reply (`robroz-silent`) creates nothing.
+
+**Copied external content.** The host MUST NOT honour a `robroz-delegate:` line in A's final reply if that exact line, after trimming leading and trailing Unicode whitespace, appeared in any tool output (including command output), web page, fetched file or MCP result that A received during that same task. The host MUST compare against every such content A received during the whole task, including earlier steps and failed calls, before any truncation or redaction for display. A match is case-sensitive and does not normalize internal characters. The trimmed line is considered to have appeared when the external content contains it as a contiguous substring, whether as a whole line or inside a longer line (`delegation_line_from_tool_output`). External content from other tasks does not affect this comparison. Each matching occurrence in the final reply is ignored with the reason `delegate_line_from_tool_output`; other, independent directive lines in the same reply are still checked. If the host cannot retain or recover this external content, it MUST NOT honour the directives of that reply. This rule applies to directives; an explicit endpoint call by A's owner is not filtered by it.
+
+### Ignored directives and logs
+
+Every ignored directive line in A's final reply MUST cause the host to write exactly one log line containing A's task id and one reason code (`ignored_delegation_log`):
+
+```
+delegation directive ignored: taskId=<task id> reason=<reason code>
+```
+
+The log line MUST NOT contain the prompt, the directive line, or any external content. When more than one reason applies, only the first one in the order below is logged. Lines in tool output or other external content that are not in the final reply are not directives and are not logged by this rule. Text in which `robroz-delegate:` does not start a line is ordinary text.
+
+| Reason code | Meaning |
+| --- | --- |
+| `delegate_line_quoted` | The line is in a fenced code block, a block quote, or indented code |
+| `bad_request` | Invalid JSON, missing or non-string `to` or `prompt`, empty `to`, or empty or whitespace-only `prompt` |
+| `delegation_prompt_too_long` | The prompt is longer than 8000 characters |
+| `delegate_line_from_tool_output` | The trimmed line appeared in tool output, a web page, a fetched file or an MCP result during the same task |
+| `bro_not_found` | B is unknown, deleted, or not in the same group |
+| `delegate_ambiguous_name` | `to` is not the id of a current group member and matches the name of more than one current member |
+| `delegation_not_accepted` | A and B have different owners and B does not accept delegations from others |
+| `bro_paused` | A is paused, or B is paused |
+| `delegation_cycle` | B is A or an ancestor on the delegation chain |
+| `delegation_depth_exceeded` | A's task is already at delegation depth 2 |
+| `delegation_limit_reached` | A's task already has 4 open delegations |
+
+An ignored directive creates no child task and no `delegation` event, and does not fail A's task.
 
 ### Permissions are B's
 
@@ -2153,6 +2181,7 @@ When B's child task becomes `done`, its result (B's final delivered reply) is ap
 | --- | --- | --- |
 | B unknown, deleted, or not a current member of A's group | 404 `bro_not_found` | ignored |
 | A and B have different owners and B's `acceptDelegationsFromOthers` is false | 403 `delegation_not_accepted` | ignored |
+| A is paused | 409 `bro_paused` | ignored |
 | B is paused | 409 `bro_paused` | ignored |
 | B is A, or B is an ancestor of A on the delegation chain (for example A→B→A) | 409 `delegation_cycle` | ignored |
 | A's task is already at delegation depth 2 (`DELEGATION_DEPTH_MAX`, the same number as `MAX_BRO_DEPTH`) | 409 `delegation_depth_exceeded` | ignored |
@@ -2161,7 +2190,7 @@ When B's child task becomes `done`, its result (B's final delivered reply) is ap
 - **Depth.** A task that was not created by a delegation has depth 0. Its child has depth 1, and that child's child has depth 2. A task at depth 2 cannot delegate.
 - **Open.** A delegation is open while B's child task is not `done`. `blocked` counts as open.
 - **Cross-owner.** Bros with the same owner may delegate to each other regardless of the switch. The check uses the owners of A and B, not the caller.
-- **Order of target checks** (`check_delegation`): 404 `bro_not_found`, 403 `delegation_not_accepted`, 409 `bro_paused`, 409 `delegation_cycle`, 409 `delegation_depth_exceeded`, 409 `delegation_limit_reached`.
+- **Order of target checks** (`check_delegation`): 404 `bro_not_found`, 403 `delegation_not_accepted`, 409 `bro_paused` for A, 409 `bro_paused` for B, 409 `delegation_cycle`, 409 `delegation_depth_exceeded`, 409 `delegation_limit_reached`.
 
 ### Body validation
 
@@ -2171,7 +2200,11 @@ When B's child task becomes `done`, its result (B's final delivered reply) is ap
 
 - `POST /api/tasks/{id}/delegations`: 401 `token_rejected`; 404 `task_not_found` (unknown task, or the caller cannot read its group); 403 `not_bro_owner` (caller is not A's owner); 400 body (`bad_request`, or `delegation_prompt_too_long`); then the target checks in the order above.
 - `GET /api/tasks/{id}/delegations`: 401 `token_rejected`; 404 `task_not_found` (unknown task, or the caller cannot read its group); 200 `Delegations`.
-- `PATCH /api/bros/{id}/runtime` keeps its existing order: 404 `bro_not_found`, 403 `not_bro_owner`, then 400 for the body.
+- `GET /api/bros/{id}/runtime` keeps its existing order.
+- `PATCH /api/bros/{id}/delegation-settings`: 401 `token_rejected`; 404 `bro_not_found` (unknown, invisible or deleted bro); 403 `not_bro_owner` (anyone other than B's owner, admins included); 400 `bad_request` (invalid body); 200 `BroDelegationSettings`.
+- `PATCH /api/bros/{id}/runtime` remains exactly as at `contract-v0.4.12`.
+
+For a directive, the host applies the syntax, quoting and external-content checks first, then resolves the target and applies the same target checks. An ambiguous name is treated at the same step as 404 `bro_not_found`.
 
 ### Reading delegations
 
@@ -2193,11 +2226,15 @@ When B's child task becomes `done`, its result (B's final delivered reply) is ap
 
 So the event is kept, and kept out of thread responses. Contract tests: `old_client_skips_delegation_event_in_per_item_list_and_stream` and `old_client_thread_response_fails_on_a_delegation_event`. `delegation` is not added as an `Event` variant in this version, so existing exhaustive matches keep compiling; new clients decode it as `DelegationEvent`.
 
-### Runtime switch
+### Reading and changing the delegation switch
 
-`GET /api/bros/{id}/runtime` and the response of `PATCH /api/bros/{id}/runtime` add `acceptDelegationsFromOthers` (boolean, default false) to the existing `{"botId","isolation"}` (`BroRuntimeSettings`). A bro never configured returns false.
+`GET /api/bros/{id}/runtime` adds the optional field `acceptDelegationsFromOthers` (`BroRuntimeSettings`, serde `default`) to the existing `{"botId","isolation"}`. A v0.4.13 host always returns it; a bro never configured returns false. A missing field, as from an older host, means false. Old clients ignore the added field. This is a purely additive change: no other field, access rule or route of the runtime endpoints changes.
 
-`PATCH /api/bros/{id}/runtime` body (`PatchBroRuntimeSettings`): `{"isolation"?,"acceptDelegationsFromOthers"?}`. Old bodies `{"isolation"}` behave as before. A field that is absent is unchanged. A body with neither field, or a non-boolean switch, is 400 `bad_request`. Only the bro's owner may change it; anyone else, admins included, gets 403 `not_bro_owner`. Unknown or invisible bro: 404 `bro_not_found`.
+`PATCH /api/bros/{id}/delegation-settings`, body `PatchBroDelegationSettings` `{"acceptDelegationsFromOthers":true|false}`, changes the switch. The field is required and must be a boolean; a missing field, `null`, another type, or an unknown field returns 400 `bad_request`. Only the bro's owner may call it; anyone else who can see the bro, admins included, gets 403 `not_bro_owner`. An unknown, invisible or deleted bro returns 404 `bro_not_found`. The body is read and validated only after these checks. Success is 200 `BroDelegationSettings` `{"botId","acceptDelegationsFromOthers"}`. Repeating the same value returns 200 and leaves the value unchanged. The owner may change the switch while the bro is paused. Turning it off refuses subsequent cross-owner delegations; child tasks already created continue.
+
+`PATCH /api/bros/{id}/runtime` is unchanged from `contract-v0.4.12`: its body is `PatchBroRuntime`, `isolation` is required, and its validation, response and behaviour stay the same. An `acceptDelegationsFromOthers` field sent to that endpoint is an ignored unknown field and does not change the switch.
+
+`POST /api/bros/{id}/copy` does not copy this switch: the copied bro starts with `acceptDelegationsFromOthers: false`.
 
 ### Error codes (v0.4.13)
 
